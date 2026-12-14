@@ -1,0 +1,18 @@
+{"char": "达", "codepoint": "8FBE", "source": "sample: reference page, long sections excerpted",
+ "traditional": ["達"], "pinyin": ["dá"], "zhuyin": "ㄉㄚˊ", "radical": "辶",
+ "radical_extra": 3, "strokes": 6, "wubi": "DPI", "cangjie": "YK", "zhengma": "GDW",
+ "sijiao": "34308", "telegraph": "6671", "quwei": "2079", "tgh": "398",
+ "structure": "左下包围结构", "composition": "走之旁加一个大,走之底加一个大",
+ "wuxing": "火", "jixiong": "吉",
+ "variants": ["迏", "迖", "達", "㒓", "𨔂", "𨔬", "𨔶", "𨖫", "𨘝"],
+ "stroke_shapes": "一ノ丶丶フ丶", "stroke_order": "134454", "stroke_names": "横撇捺捺折捺",
+ "frequency": "最常用字常用字现通表", "components": "大辶", "decomposition": "辶大(zouda)",
+ "words": ["到达", "传达", "表达", "达标", "发达", "谙达", "明达", "达意", "转达", "旷达",
+  "放达", "直达", "贤达", "溜达", "达观", "达奚", "送达", "达因", "达成", "下达"],
+ "english": "arrive at, reach; intelligent; smooth, slippery",
+ "sections": {
+  "基本字义": "达（達） dá（ㄉㄚˊ）\n（一）、通：四通八达。达德（通行天下的美德）。达人。达士（达人）。\n（二）、通晓：洞达。练达。\n（三）、遍，全面：达观（对不如意的事情看得开，不计个人的得失）。\n（四）、到：到达。抵达。通宵达旦。\n（五）、实现：目的已达。\n（六）、传出来：传达。转达。\n（七）、得到显要的地位：显达。达官贵人。\n（八）、姓。",
+  "说文解字": "行不相遇也。从辵羍聲。",
+  "音韵参考": "上古音：月部透母\n广韵：他計切\n平水韵：入声七易\n粤语：daat6",
+  "方言": "粤语：daat6"
+ }}

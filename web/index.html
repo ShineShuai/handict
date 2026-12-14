@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>handict 汉字字典</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<header>
+  <button id="toggle" aria-controls="sidebar" title="显示或收起字表（\ 键）">☰ 字表</button>
+  <a class="brand" href="#">汉字字典</a>
+  <input id="query" type="search" placeholder="汉字、拼音，或 五行:火 笔画:5-8" aria-label="搜索"
+    autofocus>
+  <div id="scope" class="segmented" role="group" aria-label="搜索来源"></div>
+  <button id="open-settings">⚙︎ 设置</button>
+</header>
+<div class="app">
+  <aside id="sidebar">
+    <details><summary>筛选</summary><div id="filters"></div></details>
+    <p class="muted legend"><span id="count"></span><i class="txcx"></i>通晓<i class="open"></i>开源</p>
+    <div id="missing"></div>
+    <div id="results"></div>
+  </aside>
+  <main id="view">正在载入…</main>
+</div>
+<dialog id="settings">
+  <form method="dialog">
+    <h2>设置</h2>
+    <section>
+      <h3>数据文件夹</h3>
+      <p id="folder-name" class="muted">尚未选择</p>
+      <button type="button" id="pick">选择文件夹</button>
+      <p class="muted">保存为该文件夹下的 txcx/c/*.json 和 open/c/*.json（需 Chrome 或 Edge）</p>
+    </section>
+    <section>
+      <h3>导入</h3>
+      <label class="button">导入网页
+        <input id="file" type="file" accept=".html,.htm,.txt,.json" multiple hidden></label>
+      <label title="取消后，导入的网页只显示、不保存">
+        <input id="keep" type="checkbox" checked> 导入时存入</label>
+    </section>
+    <button>关闭</button>
+  </form>
+</dialog>
+<div id="status" role="status"></div>
+<script type="module" src="app.js"></script>
+</html>

@@ -1,0 +1,509 @@
+import { compile, lookupCandidates } from "./query.js";
+import { parsePage, siteUrl } from "./parse.js";
+import {
+  allowed, canUseFolders, readAll, rememberFolder, savedFolder, writeAll,
+} from "./store.js";
+
+const SOURCES = { txcx: "通晓页面", open: "开源数据" }; // same names as export.py
+const SCOPES = { all: "全部", ...SOURCES };
+const FILTERS = { radical: "部首", strokes: "总笔画", structure: "结构", wuxing: "五行" };
+const LABELS = {
+  ...FILTERS, traditional: "繁体", pinyin: "拼音", zhuyin: "注音", radical_extra: "部外笔画",
+  wubi: "五笔", cangjie: "仓颉", zhengma: "郑码", sijiao: "四角", telegraph: "电码",
+  quwei: "区码", tgh: "规范编号", codepoint: "统一码", composition: "汉字组成",
+  jixiong: "吉凶寓意", variants: "异体字", stroke_shapes: "笔顺", stroke_order: "笔顺编号",
+  stroke_names: "笔顺读写", frequency: "常用度", components: "部件构造",
+  decomposition: "首尾分解", words: "组词", english: "英文", sections: "释义",
+};
+const FACTS = ["radical", "radical_extra", "strokes", "structure", "wuxing", "jixiong",
+  "traditional", "variants"];
+const DETAILS = ["composition", "components", "decomposition", "stroke_order", "frequency",
+  "wubi", "cangjie", "zhengma", "sijiao", "telegraph", "quwei", "tgh"];
+const ORIGINS = { page: "导入的网页", "open data": "开源数据" };
+const CHAR_LINKS = new Set(["traditional", "variants"]);
+const BATCH = 200;
+
+const $ = (selector) => document.querySelector(selector);
+const view = $("#view");
+const query = $("#query");
+const results = $("#results");
+const count = $("#count");
+const status = $("#status");
+const filters = {};
+const data = Object.fromEntries(Object.keys(SOURCES).map((s) => [s, { index: new Map() }]));
+let chars = []; // every collected character, fewest strokes first
+let hits = []; // characters matching the search
+let shown = 0; // how many hits have tiles
+let scope = "all";
+let folder; // the data folder, once access is granted
+let remembered; // last session's folder, not yet re-allowed
+let chosen; // source picked for the open entry
+
+// textContent / text nodes only: scraped data is never interpreted as HTML.
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const link = (char) => el("a", { href: `#${char}`, textContent: char });
+const hex = (char) => char.codePointAt(0).toString(16).toUpperCase();
+const current = () => decodeURIComponent(location.hash.slice(1));
+const sourcesOf = (char) => Object.keys(SOURCES).filter((s) => data[s].index.has(char));
+const segmented = (options, selected, pick) => Object.entries(options).map(([value, label]) =>
+  el("button", { ariaPressed: String(value === selected), onclick: () => pick(value) }, label));
+const lookup = (char) => el("form",
+  { method: "post", action: "https://zidian.txcx.com/", target: "_blank" },
+  el("input", { type: "hidden", name: "q", value: char }),
+  el("button", {}, `在官网打开“${char}”`));
+
+const REQUIRED = ["pinyin", "radical", "strokes", "structure"];
+
+function issuesOf(record) {
+  const issues = REQUIRED.filter((key) => !String(record[key] ?? ""))
+    .map((key) => `缺少${LABELS[key]}`);
+  const { stroke_order: order, strokes, sections = {} } = record;
+  if (order && strokes && order.length !== strokes) issues.push("笔顺编号长度与总笔画不符");
+  if (!Object.keys(sections).length) issues.push("没有释义");
+  return issues;
+}
+
+// Index a stored row, adding the derived fields that searching needs.
+function addRow(row) {
+  const text = [row.sections?.基本字义, row.english].filter(Boolean).join(" ");
+  data[row.store].index.set(row.char, { ...row, url: siteUrl(row.url), text, issues: issuesOf(row) });
+}
+
+function sortChars() {
+  const strokes = new Map(Object.values(data).flatMap(
+    ({ index }) => [...index.values()].map((e) => [e.char, e.strokes ?? 0])));
+  chars = [...strokes.keys()].sort(
+    (a, b) => strokes.get(a) - strokes.get(b) || a.codePointAt(0) - b.codePointAt(0));
+}
+
+/* ---------- result list ---------- */
+
+const sentinel = el("i", { className: "sentinel" });
+const observer = new IntersectionObserver(
+  ([entry]) => entry.isIntersecting && renderMore(), { root: results, rootMargin: "300px" });
+
+function tile(char) {
+  const owners = sourcesOf(char);
+  const entry = data[scope === "all" ? owners[0] : scope].index.get(char);
+  return el("a", { href: `#${char}`, className: char === current() ? "tile on" : "tile",
+    title: owners.map((s) => SOURCES[s]).join("、") },
+  el("span", { className: "kai" }, char), el("small", {}, entry.pinyin.join(" ")),
+  el("span", { className: "dots" }, ...owners.map((s) => el("i", { className: s }))));
+}
+
+function renderMore() {
+  if (shown >= hits.length) return;
+  sentinel.before(...hits.slice(shown, shown + BATCH).map(tile));
+  shown += BATCH;
+  observer.unobserve(sentinel); // observing again re-checks visibility
+  observer.observe(sentinel);
+}
+
+// Offer the site only for characters whose page is not stored yet.
+function showMissing() {
+  const { chars: missing, initials } =
+    lookupCandidates(query.value, data.txcx.index, data.open.index);
+  const hint = (text) => el("p", { className: "muted" }, text);
+  const nodes = [];
+  if (missing.length) {
+    const buttons = missing.map((char) => el("button", { name: "q", value: char }, char));
+    nodes.push(hint(`官网页面未收录（${missing.length}），点字打开：`), el("form",
+      { method: "post", action: "https://zidian.txcx.com/", target: "_blank" }, ...buttons));
+  }
+  for (const letter of initials) {
+    nodes.push(el("a", { target: "_blank",
+      href: `https://zidian.txcx.com/hanzi-pinyin-${letter}.html` },
+    `在官网按拼音浏览 ${letter.toUpperCase()}`));
+  }
+  if (nodes.length) nodes.push(hint("打开后按 ⌘A、⌘C，回到本页按 ⌘V"));
+  if (initials.length && !data.open.index.size) {
+    nodes.push(hint("导入开源数据后可按拼音列出未收录的字"));
+  }
+  $("#missing").replaceChildren(...nodes);
+}
+
+async function search() {
+  try {
+    const { match } = compile(query.value);
+    const wanted = scope === "all" ? Object.keys(SOURCES) : [scope];
+    const passes = (entry) => entry && match(entry) && Object.entries(filters).every(
+      ([key, select]) => !select.value || String(entry[key]) === select.value);
+    hits = chars.filter((char) => wanted.some((s) => passes(data[s].index.get(char))));
+    count.textContent = `${hits.length} 字`;
+    showMissing();
+    results.replaceChildren(sentinel);
+    results.scrollTo(0, 0);
+    shown = 0;
+    renderMore();
+  } catch (error) {
+    count.textContent = error.message;
+  }
+}
+
+function highlight() {
+  for (const node of results.querySelectorAll(".tile")) {
+    const on = node.firstChild.textContent === current();
+    node.classList.toggle("on", on);
+    if (on) node.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+}
+
+/* ---------- entry ---------- */
+
+const pair = (name, ...value) => el("div", {}, el("dt", {}, name), el("dd", {}, ...value));
+
+function pairs(record, keys) {
+  return keys.flatMap((key) => {
+    const values = [record[key] ?? []].flat().filter((value) => value !== "");
+    if (!values.length) return [];
+    return pair(LABELS[key], ...(CHAR_LINKS.has(key) ? values.map(link) : [values.join(" ")]));
+  });
+}
+
+function encodings(char) {
+  const code = char.codePointAt(0);
+  const utf8 = [...new TextEncoder().encode(char)].map((b) => b.toString(16).toUpperCase());
+  return [pair("UNICODE", `U+${hex(char)}`), pair("十进制", `${code}`),
+    pair("二进制", code.toString(2)), pair("UTF-8", utf8.join(" "))];
+}
+
+function lineClass(line) {
+  if (line.startsWith("●")) return "head";
+  if (line.startsWith("〈")) return "pos";
+  if (/^（[一二三四五六七八九十]+）/.test(line)) return "sense";
+  return line.includes("——") ? "quote" : "";
+}
+
+const prose = (text) => el("div", { className: "prose" },
+  ...text.split("\n").map((line) => el("p", { className: lineClass(line) }, line)));
+const card = (title, body) => el("section", { className: "card" }, el("h2", {}, title), body);
+
+function strokeList({ stroke_shapes: shapes, stroke_names: names = "" }) {
+  return el("ol", { className: "strokes" }, ...[...shapes].map((shape, i) =>
+    el("li", {}, el("b", {}, shape), el("small", {}, `${i + 1} ${[...names][i] ?? ""}`))));
+}
+
+// Highlight the section being read; keep its button visible in the horizontal layout.
+function spy(body, cards, toc) {
+  const atEnd = body.scrollTop && body.scrollTop + body.clientHeight >= body.scrollHeight - 2;
+  const active = atEnd ? cards.length - 1
+    : Math.max(0, cards.findLastIndex((c) => c.offsetTop <= body.scrollTop + 40));
+  [...toc.children].forEach((button, i) => button.classList.toggle("on", i === active));
+  toc.scrollLeft = toc.children[active].offsetLeft - toc.clientWidth / 2;
+}
+
+function entryNode(char, record, owners, source) {
+  const [first, ...rest] = Object.entries(record.sections ?? {})
+    .filter(([, body]) => body).map(([name, body]) => card(name, prose(body)));
+  const cards = [
+    first,
+    record.words?.length && card("组词", el("div", { className: "chips" },
+      ...record.words.map((word) => el("span", {}, word)))),
+    record.stroke_shapes && card("笔顺", strokeList(record)),
+    ...rest,
+    record.english && card("英文翻译", el("p", { lang: "en" }, record.english)),
+    card("字形与编码", el("dl", {}, ...pairs(record, DETAILS), ...encodings(char))),
+  ].filter(Boolean);
+  const body = el("div", { className: "body" }, ...cards,
+    el("p", { className: "muted" }, `来源：${ORIGINS[record.source] ?? "样例（节选）"} `,
+      record.url ? el("a", { href: record.url, target: "_blank" }, "打开原页面") : ""));
+  const toc = el("nav", { className: "toc", ariaLabel: "章节" }, ...cards.map((section) =>
+    el("button",
+      { onclick: () => body.scrollTo({ top: section.offsetTop - 12, behavior: "smooth" }) },
+      section.firstChild.textContent)));
+  toc.firstChild.classList.add("on");
+  body.onscroll = () => spy(body, cards, toc);
+  const arrow = (label, title, delta) => el("button", { title, onclick: () => step(delta) }, label);
+  const tabs = segmented(
+    Object.fromEntries(owners.map((s) => [s, SOURCES[s]])), source,
+    (picked) => { chosen = picked; showEntry(); });
+  const hero = el("aside", { className: "hero" },
+    el("div", { className: "glyph kai" }, char),
+    el("div", { className: "who" },
+      el("div", { className: "stepper" },
+        arrow("‹", "上一个字", -1),
+        el("p", { className: "reading" }, record.pinyin.join(" "),
+          el("small", {}, record.zhuyin ?? "")),
+        arrow("›", "下一个字", 1)),
+      el("div", { className: "segmented", ariaLabel: "词条来源" }, ...tabs)),
+    el("dl", {}, ...pairs(record, FACTS)),
+    toc);
+  return el("article", { className: "entry" }, hero, body);
+}
+
+function checkNodes() {
+  const names = Object.keys(SOURCES);
+  const row = (name, ...cells) =>
+    el("tr", {}, el("th", {}, name), ...cells.map((cell) => el("td", {}, cell)));
+  const filled = (s, key) =>
+    [...data[s].index.values()].filter((entry) => String(entry[key] ?? "")).length;
+  const coverage = Object.keys(LABELS).map((key) => row(
+    LABELS[key], ...names.map((s) => `${filled(s, key)} / ${data[s].index.size}`)));
+  const issues = names.flatMap((s) => [...data[s].index.values()]
+    .filter((entry) => entry.issues.length)
+    .map((entry) => row(link(entry.char), SOURCES[s], entry.issues.join("，"))));
+  return [
+    card("字段覆盖率", el("table", {}, row("字段", ...Object.values(SOURCES)), ...coverage)),
+    card(`有问题的记录：${issues.length}`, el("table", {}, ...issues.slice(0, BATCH))),
+  ];
+}
+
+function folderPrompt() {
+  if (folder) return el("p", { className: "muted" }, `数据文件夹：${folder.name}`);
+  if (!canUseFolders) {
+    return el("p", {}, "此浏览器不能读写本地文件夹，请用桌面版 Chrome 或 Edge。");
+  }
+  return el("p", {}, remembered
+    ? el("button", { onclick: reconnect }, `连接文件夹“${remembered.name}”`)
+    : el("button", { onclick: pick }, "选择数据文件夹"));
+}
+
+const homeNodes = () => [el("div", { className: "home" },
+  el("div", { className: "glyph kai" }, "字"),
+  el("p", {}, "从左侧点一个字，或在上方搜索。"),
+  el("p", { className: "muted" }, "组合查询：五行:火 笔画:5-8 部首:氵 义:明亮"),
+  el("p", { className: "muted" }, "按 / 搜索，\\ 收起字表；在搜索框或字表中按 ↑↓ 切换字"),
+  folderPrompt(),
+  el("a", { href: "#check" }, "校验数据"))];
+
+const page = (...nodes) => el("div", { className: "page" }, ...nodes);
+
+async function showEntry() {
+  const char = current();
+  highlight();
+  try {
+    let node;
+    if (!char || !folder) node = page(...homeNodes());
+    else if (char === "check") node = page(...checkNodes());
+    else {
+      const owners = sourcesOf(char);
+      const source = owners.includes(chosen) ? chosen : owners[0];
+      if (!source) node = page(el("p", {}, `“${char}”还没有收录。`), lookup(char));
+      else {
+        const record = data[source].index.get(char);
+        node = entryNode(char, record, owners, source);
+      }
+    }
+    view.replaceChildren(node);
+  } catch (error) {
+    view.textContent = error.message;
+  }
+}
+
+/* ---------- list pane ---------- */
+
+const toggle = $("#toggle");
+
+function setList(open) {
+  document.body.classList.toggle("nolist", !open);
+  toggle.ariaExpanded = String(open);
+  try { localStorage.setItem("list", open ? "open" : "closed"); } catch { /* private mode */ }
+}
+
+function step(delta) {
+  if (!hits.length) return;
+  const at = Math.max(0, Math.min(hits.length - 1, hits.indexOf(current()) + delta));
+  while (at >= shown) renderMore();
+  location.hash = hits[at];
+}
+
+toggle.onclick = () => setList(document.body.classList.contains("nolist"));
+let saved;
+try { saved = localStorage.getItem("list"); } catch { /* private mode */ }
+setList(saved !== "closed");
+
+/* ---------- import, keyboard, start ---------- */
+
+// Pages the user saved or copied from their own browser; imports are txcx data.
+const keep = $("#keep");
+try { keep.checked = localStorage.getItem("keep") !== "no"; } catch { /* private mode */ }
+keep.onchange = () => {
+  try { localStorage.setItem("keep", keep.checked ? "yes" : "no"); } catch { /* ignore */ }
+};
+
+// A .json file holds one record or {char: record}, as export.py writes; else it is a page.
+async function readRecords(content) {
+  const source = typeof content === "string" ? content : await content.text();
+  if (!content.name?.endsWith(".json")) return [parsePage(source)].filter(Boolean);
+  const parsed = JSON.parse(source);
+  return (parsed.char ? [parsed] : Object.values(parsed))
+    .filter((r) => r?.char && Array.isArray(r.pinyin))
+    .map((r) => ({ ...r, url: siteUrl(r.url) }));
+}
+
+async function importPages(contents) {
+  const records = [];
+  const failed = [];
+  for (const [i, content] of contents.entries()) {
+    status.textContent = `读取中 ${i + 1}/${contents.length}…`;
+    const found = await readRecords(content).catch(() => []);
+    if (found.length) records.push(...found);
+    else failed.push(content.name ?? "剪贴板内容");
+  }
+  status.textContent = failed.length ? `没认出：${failed.join("、")}` : "";
+  if (!records.length) return;
+  if (!keep.checked) preview(records[0]);
+  else await store(records);
+}
+
+// Render a page without storing it.
+function preview(record) {
+  const article = entryNode(record.char, record, [], null);
+  article.querySelector(".body").prepend(el("p", { className: "notice" }, "预览中，尚未存入",
+    el("button", { onclick: () => store([record]) }, "存入字典")));
+  view.replaceChildren(article);
+}
+
+async function store(records) {
+  if (!folder) {
+    preview(records[0]);
+    status.textContent = "未存入：请先在设置里选择数据文件夹";
+    return;
+  }
+  const rows = records.map(
+    (r) => ({ ...r, store: r.source === "open data" ? "open" : "txcx" }));
+  try {
+    await writeAll(folder, rows);
+  } catch (error) {
+    status.textContent = `没能写入文件夹：${error.message}`;
+    return;
+  }
+  rows.forEach(addRow);
+  sortChars();
+  buildFilters();
+  await search();
+  status.textContent ||= `已存入 ${rows.length} 字`;
+  const last = rows.at(-1).char;
+  if (current() === last) await showEntry();
+  else location.hash = last;
+}
+
+status.onclick = () => { status.textContent = ""; };
+$("#file").onchange = (event) => {
+  $("#settings").close();
+  importPages([...event.target.files]);
+  event.target.value = ""; // allow picking the same file again
+};
+document.addEventListener("paste", (event) => {
+  const clip = event.clipboardData;
+  const page = clip.getData("text/html") || clip.getData("text/plain");
+  if (!page.includes("统一码")) return; // an ordinary paste into the search box
+  event.preventDefault();
+  importPages([page]);
+});
+document.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  document.body.classList.add("dragging");
+});
+document.addEventListener("dragleave", (event) => {
+  if (!event.relatedTarget) document.body.classList.remove("dragging");
+});
+document.addEventListener("drop", (event) => {
+  event.preventDefault();
+  document.body.classList.remove("dragging");
+  if (event.dataTransfer.files.length) importPages([...event.dataTransfer.files]);
+});
+
+document.addEventListener("keydown", (event) => {
+  if ($("#settings").open) return;
+  const typing = event.target.closest("input, select");
+  if (event.key === "/" && !typing) {
+    event.preventDefault();
+    setList(true);
+    query.focus();
+    return;
+  }
+  if (event.code === "Backslash" && !typing && !event.metaKey && !event.ctrlKey) {
+    event.preventDefault();
+    toggle.click();
+    return;
+  }
+  const inList = event.target === query || results.contains(event.target);
+  if (!inList || !hits.length || event.isComposing) return;
+  const delta = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (delta) {
+    event.preventDefault();
+    step(delta);
+  } else if (event.key === "Enter" && event.target === query) {
+    const typed = query.value.trim();
+    location.hash = hits.includes(typed) ? typed : hits[0];
+  }
+});
+
+function renderScope() {
+  $("#scope").replaceChildren(...segmented(SCOPES, scope, (picked) => {
+    scope = picked;
+    chosen = picked === "all" ? undefined : picked;
+    renderScope();
+    search();
+    showEntry();
+  }));
+}
+
+function buildFilters() {
+  const entries = Object.keys(SOURCES).flatMap((s) => [...data[s].index.values()]);
+  const selects = Object.entries(FILTERS).map(([key, label]) => {
+    const values = [...new Set(entries.map((e) => e[key]).filter((v) => v != null && v !== ""))]
+      .sort((a, b) => String(a).localeCompare(String(b), "zh-CN", { numeric: true }));
+    const previous = filters[key]?.value ?? "";
+    filters[key] = el("select", { onchange: search, ariaLabel: label },
+      new Option(label, ""), ...values.map((value) => new Option(value)));
+    filters[key].value = previous;
+    return filters[key];
+  });
+  const clear = () => {
+    selects.forEach((select) => { select.value = ""; });
+    search();
+  };
+  $("#filters").replaceChildren(...selects, el("button", { onclick: clear }, "清除"));
+}
+
+async function connect(handle) {
+  let rows;
+  try {
+    rows = await readAll(handle);
+  } catch (error) {
+    status.textContent = `读不了文件夹“${handle.name}”：${error.message}`;
+    return;
+  }
+  Object.values(data).forEach(({ index }) => index.clear());
+  rows.forEach(addRow);
+  folder = handle;
+  $("#folder-name").textContent = `${handle.name}（${rows.length} 条记录）`;
+  await refresh();
+}
+
+async function pick() {
+  try {
+    const handle = await showDirectoryPicker({ id: "handict", mode: "readwrite" });
+    await rememberFolder(handle).catch(() => {}); // only costs re-picking next time
+    await connect(handle);
+  } catch (error) {
+    if (error.name !== "AbortError") status.textContent = `打不开文件夹：${error.message}`;
+  }
+}
+
+async function reconnect() {
+  if (await allowed(remembered, true)) await connect(remembered);
+}
+
+async function refresh() {
+  sortChars();
+  buildFilters();
+  await search();
+  await showEntry();
+}
+
+$("#open-settings").onclick = () => $("#settings").showModal();
+$("#pick").onclick = pick;
+$("#pick").disabled = !canUseFolders;
+renderScope();
+query.oninput = () => { setList(true); search(); }; // results must be visible
+window.onhashchange = showEntry;
+if (canUseFolders) remembered = await savedFolder().catch(() => undefined);
+if (remembered && await allowed(remembered, false)) await connect(remembered);
+else await refresh();
