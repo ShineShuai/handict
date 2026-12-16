@@ -1,26 +1,46 @@
 name: pages
+
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: read          # Workflow-level default: read-only
+
 concurrency:
   group: pages
   cancel-in-progress: true
+
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
       - run: python3 -m unittest
       - uses: actions/upload-pages-artifact@v5
         with:
           path: web
+
+  deploy:
+    needs: build          # Required by deploy-pages: ensures the artifact exists
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write        # Only the deploy job needs Pages write access
+      id-token: write     # Only the deploy job gets the OIDC identity token
+    environment:
+      name: github-pages
+      # Falls back to the retry's output if the first deploy succeeds there
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy-retry.outputs.page_url }}
+    steps:
       - id: deploy
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+
+      - name: Wait before retry
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 20
+
+      - id: deploy-retry
+        if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v5
