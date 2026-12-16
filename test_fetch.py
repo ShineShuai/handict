@@ -80,6 +80,16 @@ class FetchTest(unittest.TestCase):
         self.assertEqual(self.stored(), set("朗明达"))
         self.assertEqual(self.index(), sorted("朗明达"))
 
+    def test_downloads_are_stored_as_they_arrive(self):
+        seen = []
+
+        def site(char, **_):
+            seen.append(self.stored())
+            return page(char)
+
+        self.run_fetch("朗明达", site=site)
+        self.assertEqual(seen, [set(), {"朗"}, set("朗明")])
+
     def test_random_takes_unstored_up_to_n(self):
         self.run_fetch("朗明")
         self.assertEqual(sorted(self.run_fetch("-n", "9")), sorted("达好"))

@@ -114,16 +114,25 @@ def import_page(item):
     return stamp(record, when)
 
 
-def save(records, folder, force=False):
-    """Store the records; those received before an error or Ctrl-C are kept."""
-    found = []
+def save(records, folder, force=False, live=False):
+    """Store the records, each on arrival if `live`; an error or Ctrl-C keeps those received."""
+    pending, changes, skipped, received = [], {}, {}, 0
+
+    def flush():
+        batch, pending[:] = pending[:], []  # cleared first, so a failed merge is not retried
+        changed, held = merge(batch, folder, force)
+        changes.update(changed)
+        skipped.update(held)
+
     try:
-        for record in records:
-            found.append(record)
-            print(f"{len(found)}: {record['char']}", flush=True)
+        for received, record in enumerate(records, 1):
+            pending.append(record)
+            if live:  # downloads are slow: show each at once
+                flush()
+            print(f"{received}: {record['char']}", flush=True)
     finally:
-        changes, skipped = merge(found, folder, force)
-        report(folder, changes, skipped, reindex(folder) if found else len(load(folder)))
+        flush()
+        report(folder, changes, skipped, reindex(folder) if received else len(load(folder)))
 
 
 def is_hanzi(char):
@@ -202,7 +211,7 @@ def run(args):
         if args.refresh and source == "open":
             for name in opendata.SOURCES:
                 opendata.download(name, again=True)
-        save(FETCHERS[source](todo, args), folder, args.force)
+        save(FETCHERS[source](todo, args), folder, args.force, live=source == "txcx")
     else:
         print(f"{folder}: nothing to fetch, {len(load(folder))} characters in store")
 

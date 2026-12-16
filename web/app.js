@@ -7,13 +7,15 @@ import {
 
 const SOURCES = { txcx: "通晓页面", open: "开源数据" }; // same names as export.py
 const SCOPES = { all: "全部", ...SOURCES };
-const FILTERS = { radical: "部首", strokes: "总笔画", structure: "结构", wuxing: "五行" };
+const FILTERS = {
+  radical: "部首", strokes: "总笔画", structure: "结构", wuxing: "五行", frequency: "常用度",
+};
 const LABELS = {
   ...FILTERS, traditional: "繁体", pinyin: "拼音", zhuyin: "注音", radical_extra: "部外笔画",
   wubi: "五笔", cangjie: "仓颉", zhengma: "郑码", sijiao: "四角", telegraph: "电码",
   quwei: "区码", tgh: "规范编号", codepoint: "统一码", composition: "汉字组成",
   jixiong: "吉凶寓意", variants: "异体字", stroke_shapes: "笔顺", stroke_order: "笔顺编号",
-  stroke_names: "笔顺读写", frequency: "常用度", components: "部件构造",
+  stroke_names: "笔顺读写", components: "部件构造",
   decomposition: "首尾分解", words: "组词", english: "英文", sections: "释义",
 };
 const FACTS = ["radical", "radical_extra", "strokes", "structure", "wuxing", "jixiong",
@@ -138,7 +140,8 @@ async function search() {
     const { match } = compile(query.value);
     const wanted = scope === "all" ? Object.keys(SOURCES) : [scope];
     const passes = (entry) => entry && match(entry) && Object.entries(filters).every(
-      ([key, select]) => !select.value || String(entry[key]) === select.value);
+      ([key, select]) => select.hidden || !select.value
+        || filterValues(entry, key).includes(select.value));
     hits = chars.filter((char) => wanted.some((s) => passes(data[s].index.get(char))));
     count.textContent = `${hits.length} 字`;
     showMissing();
@@ -462,27 +465,49 @@ function renderScope() {
     scope = picked;
     chosen = picked === "all" ? undefined : picked;
     renderScope();
+    buildFilters();
     search();
     showEntry();
   }));
 }
 
-function buildFilters() {
-  const entries = Object.keys(SOURCES).flatMap((s) => [...data[s].index.values()]);
-  const selects = Object.entries(FILTERS).map(([key, label]) => {
-    const values = [...new Set(entries.map((e) => e[key]).filter((v) => v != null && v !== ""))]
-      .sort((a, b) => String(a).localeCompare(String(b), "zh-CN", { numeric: true }));
-    const previous = filters[key]?.value ?? "";
-    filters[key] = el("select", { onchange: search, ariaLabel: label },
-      new Option(label, ""), ...values.map((value) => new Option(value)));
-    filters[key].value = previous;
-    return filters[key];
-  });
+// What an entry offers a filter. 常用度 lists several tags, often run together.
+function filterValues(entry, key) {
+  const value = String(entry[key] ?? "");
+  if (!value) return [];
+  if (key !== "frequency") return [value];
+  return value.split(/\s+/).flatMap((word) => word.match(/.+?(?:字表|字|表)|.+$/g) ?? []);
+}
+
+function createFilters() {
+  for (const [key, label] of Object.entries(FILTERS)) {
+    filters[key] = el("select", { onchange: search, ariaLabel: label });
+  }
+  const selects = Object.values(filters);
   const clear = () => {
     selects.forEach((select) => { select.value = ""; });
     search();
   };
   $("#filters").replaceChildren(...selects, el("button", { onclick: clear }, "清除"));
+}
+
+// Offer the selected source's values and hide a filter it has none for.
+function buildFilters() {
+  const wanted = scope === "all" ? Object.keys(SOURCES) : [scope];
+  const entries = wanted.flatMap((s) => [...data[s].index.values()]);
+  for (const [key, select] of Object.entries(filters)) {
+    const values = new Set(entries.flatMap((entry) => filterValues(entry, key)));
+    select.hidden = !values.size;
+    const picked = select.value;
+    if (picked) values.add(picked); // remembered, though ignored while hidden
+    const options = [...values]
+      .sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));
+    const listed = [...select.options].slice(1).map((option) => option.value);
+    if (JSON.stringify(options) === JSON.stringify(listed)) continue; // keep it open
+    select.replaceChildren(new Option(FILTERS[key], ""),
+      ...options.map((value) => new Option(value)));
+    select.value = picked;
+  }
 }
 
 // The fingerprint is taken first, so a write during the read counts as another change.
@@ -566,6 +591,7 @@ $("#open-settings").onclick = () => $("#settings").showModal();
 $("#pick").onclick = pick;
 $("#pick").disabled = !canUseFolders;
 renderScope();
+createFilters();
 query.oninput = () => { setList(true); search(); }; // results must be visible
 window.onhashchange = showEntry;
 document.addEventListener("visibilitychange", () => { // in case a change event was missed
