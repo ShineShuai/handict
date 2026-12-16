@@ -15,6 +15,9 @@ const HEADING_RE = new RegExp("^[ \\t]*(基本字义|基本词义|词性变化|�
 const MD_LINK_RE = /\[([^\]]*)\]\(([^)]*)\)/g;
 const BLOCKS = "p,div,li,br,tr,ul,h1,h2,h3,h4,h5,h6";
 
+export const SCHEMA = 1; // record layout version, also in parse.py
+const utc = (time) => `${new Date(time).toISOString().slice(0, 19)}Z`;
+
 export const siteUrl = (url) =>
   (url?.startsWith("https://zidian.txcx.com/") ? url : undefined);
 const cjk = (text) =>
@@ -47,7 +50,8 @@ function plainText(source) {
   };
 }
 
-export function parsePage(input) {
+// `time` is when the page was downloaded.
+export function parsePage(input, time = Date.now()) {
   const source = input.replace(/\r/g, "");
   const { text, links, url } =
     source.trimStart().startsWith("<") ? extract(source) : plainText(source);
@@ -87,5 +91,7 @@ export function parsePage(input) {
     english,
     source: "page",
     url: siteUrl(url),
+    schema: SCHEMA,
+    fetched_at: utc(time),
   };
 }

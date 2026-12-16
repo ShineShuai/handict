@@ -328,7 +328,9 @@ keep.onchange = () => {
 // A .json file holds one record or {char: record}, as export.py writes; else it is a page.
 async function readRecords(content) {
   const source = typeof content === "string" ? content : await content.text();
-  if (!content.name?.endsWith(".json")) return [parsePage(source)].filter(Boolean);
+  if (!content.name?.endsWith(".json")) {
+    return [parsePage(source, content.lastModified)].filter(Boolean);
+  }
   const parsed = JSON.parse(source);
   return (parsed.char ? [parsed] : Object.values(parsed))
     .filter((r) => r?.char && Array.isArray(r.pinyin))
@@ -366,18 +368,30 @@ async function store(records) {
   }
   const rows = records.map(
     (r) => ({ ...r, store: r.source === "open data" ? "open" : "txcx" }));
+  let skipped;
   try {
-    await writeAll(folder, rows);
+    skipped = await writeAll(folder, rows);
+    const list = skipped.slice(0, 10).map((s) => `${s.row.char}：${s.reason}`).join("\n");
+    if (skipped.length
+        && confirm(`${skipped.length} 字缺字段或不如已存记录：\n${list}\n\n仍要写入吗？`)) {
+      skipped = await writeAll(folder, skipped.map((s) => s.row), true);
+    }
   } catch (error) {
     status.textContent = `没能写入文件夹：${error.message}`;
     return;
   }
-  rows.forEach(addRow);
+  const held = new Set(skipped.map((s) => s.row));
+  const written = rows.filter((row) => !held.has(row));
+  if (!written.length) {
+    status.textContent = `未写入：${skipped[0].row.char}（${skipped[0].reason}）`;
+    return;
+  }
+  written.forEach(addRow);
   sortChars();
   buildFilters();
   await search();
-  status.textContent ||= `已存入 ${rows.length} 字`;
-  const last = rows.at(-1).char;
+  status.textContent ||= `已存入 ${written.length} 字`;
+  const last = written.at(-1).char;
   if (current() === last) await showEntry();
   else location.hash = last;
 }

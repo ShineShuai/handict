@@ -53,7 +53,47 @@ export async function readAll(folder) {
   return rows;
 }
 
-export async function writeAll(folder, rows) {
+const isSample = (record) => record.source?.startsWith("sample") ?? false;
+const empty = (value) => value == null || value === ""
+  || (typeof value === "object" && !Object.keys(value).length);
+
+// Fields a usable record can't lack: missing, empty or of the wrong type.
+function problems({ pinyin, radical, strokes, sections = {}, source }) {
+  const core = {
+    pinyin: Array.isArray(pinyin) && pinyin.length,
+    radical: typeof radical === "string" && radical,
+    strokes: Number.isInteger(strokes) && strokes,
+  };
+  const bad = Object.keys(core).filter((key) => !core[key]);
+  if (source === "page" && !Object.values(sections).some(Boolean)) bad.push("sections");
+  return bad;
+}
+
+// Names of the non-empty fields a newer record may not drop; sections count one by one.
+function filled(record) {
+  const parts = Object.entries(record.sections ?? {})
+    .map(([name, body]) => [`sections.${name}`, body]);
+  return [...Object.entries(record), ...parts]
+    .filter(([key, value]) => key !== "url" && key !== "source" && !empty(value))
+    .map(([key]) => key);
+}
+
+// Why `record` must not replace `old`, or null. Mirrors conflict() in export.py.
+export function conflict(old, record) {
+  const bad = problems(record);
+  if (bad.length) return `missing ${bad.join(", ")}`;
+  if (!old || isSample(old)) return null;
+  if (isSample(record)) return "only a sample";
+  if ((record.schema ?? 0) < (old.schema ?? 0)) return "older schema";
+  if ((record.fetched_at ?? "") < (old.fetched_at ?? "")) return "older download";
+  const kept = new Set(filled(record));
+  const lost = filled(old).filter((key) => !kept.has(key)).sort();
+  return lost.length ? `would empty ${lost.join(", ")}` : null;
+}
+
+// Returns the rows that conflict() held back, as {row, reason}; `force` writes them too.
+export async function writeAll(folder, rows, force = false) {
+  const skipped = [];
   const files = new Map(); // "store/shard.json" -> rows
   for (const row of rows) {
     const shard = (row.char.codePointAt(0) >> SHARD_BITS).toString(16).toUpperCase();
@@ -67,11 +107,17 @@ export async function writeAll(folder, rows) {
     const file = await shards.getFileHandle(name, { create: true });
     const text = await (await file.getFile()).text();
     const records = text ? JSON.parse(text) : {}; // a damaged file throws and stays as it is
-    for (const { store: _, ...record } of changed) records[record.char] = record;
+    for (const row of changed) {
+      const { store: _, ...record } = row;
+      const reason = conflict(records[record.char], record);
+      if (reason && (!force || isSample(record))) skipped.push({ row, reason });
+      else records[record.char] = record;
+    }
     const lines = Object.keys(records).sort()
       .map((char) => `${JSON.stringify(char)}:${JSON.stringify(records[char])}`);
     const writable = await file.createWritable(); // replaces the file only on close()
     await writable.write(`{\n${lines.join(",\n")}\n}\n`);
     await writable.close();
   }
+  return skipped;
 }

@@ -1,19 +1,41 @@
 # handict
 
-自建汉字字典网页：限速抓取 → 缓存页面 → 解析 → 静态 JSON。仅需 Python ≥3.9。
+自建汉字字典网页：限速抓取 → 缓存页面 → 解析 → 静态 JSON。需 Python ≥3.9 和 `requests`（`pip install requests`）。
 
 ## 使用
 纯静态网页（`web/`），无后端。数据存在你选的本地文件夹，需桌面版 Chrome 或 Edge。
 ```bash
 python3 -m http.server -d web            # 本地预览 http://localhost:8000
-python3 -m unittest                      # Python 解析器自测
+python3 -m unittest                      # 自测（含 testdata 黄金样本；有 node 时也测 JS）
 ```
 - 部署：推送到 GitHub，Settings → Pages → Source 选 “GitHub Actions”。
 - 设置里选数据文件夹；已有数据：把 `web/data` 复制到别处再选它。
 - 导入：设置里“导入网页”，或直接拖入、粘贴字页。
 
+## 抓取
+```bash
+python3 fetch.py 朗明                 # 指定的字，已收录的跳过
+python3 fetch.py -n 20                # 随机 20 个未收录的通用规范汉字
+python3 fetch.py --common             # 全部通用规范汉字（默认开源数据）
+python3 fetch.py page.html page.txt   # 导入浏览器保存或复制的字页（- = 标准输入）
+python3 fetch.py --refresh 朗         # 重新下载已收录的字；配 -n N 则随机抽查 N 个已收录字
+python3 export.py                     # 解析器改动后：用缓存重新解析并合并
+python3 export.py --dry-run           # 只报告将要发生的变化
+python3 export.py --rebuild           # 只用缓存重建；会丢数据时拒绝，旧数据留作备份
+```
+- `--source txcx|open`：数据来源，默认 `txcx`（`--common` 默认 `open`）。
+- `--out DIR`：数据文件夹，默认 `web/data`；可直接指向网页里选的文件夹。
+- `--delay 秒`：官网请求间隔，默认 10，最少 5。
+- 记录在运行结束时写入（出错或 Ctrl-C 也会写入）。合并从不删除记录。
+- 覆盖规则（命令行与网页相同）：新记录缺核心字段（拼音、部首、笔画；通晓页面还需释义）、
+  版本较旧、下载时间较早、或会清空已有字段时跳过并报告。`--force`（网页为确认框）可强制写入。
+- 每条记录带 `schema`（记录格式版本）和 `fetched_at`（下载时间，UTC）；没有时间的旧记录视为最旧。
+- 连续 3 个下载页缺核心字段即停止（多半是官网改版）。
+- 黄金样本：网页另存为 HTML 放进 `testdata/`，运行 `python3 test_golden.py --update`，人工核对 `.json`。
+- 新增来源：在 `fetch.py` 的 `FETCHERS`、`web/app.js` 的 `SOURCES`、`web/store.js` 的 `STORES` 中登记。
+
 ## 文件
-- `cache/`：原始页面（gzip）与 `queue.json`。解析器改动后无需重新下载。
+- `cache/`：原始页面（gzip；空文件 = 官网无此字）与开源数据。已缓存的字不再请求。
 - `web/data/<txcx|open>/`：`index.json`、`text.json`、`meta.json`、`c/<码点÷256>.json`。
 
 ## 可从开源数据获得的字段（减少抓取或用于校对）

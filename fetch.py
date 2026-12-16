@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Add characters to the web app's data folder, skipping those already stored.
+
+fetch.py 朗明                   these characters
+fetch.py --random 20            20 random ones from 通用规范汉字
+fetch.py --common               all 通用规范汉字
+fetch.py page.html page.txt     pages saved or copied from the browser (- = stdin)
+fetch.py --refresh 朗           download again; with -n N, N of the stored ones
+"""
+import argparse
+import gzip
+import json
+import os
+import random
+import sys
+import time
+from pathlib import Path
+from txcx import get_hanzi_page, UA
+
+import opendata
+from export import OUT, SAVED, merge, problems, reindex, report, stored, write
+from parse import CACHE, PAGES, parse, stamp
+
+MIN_DELAY = 5.0
+MAX_UNUSABLE = 3  # downloads in a row that lack core fields: the layout changed
+
+
+def request_page(char, agent):
+    """The character's page as bytes, or None if the site has none (404)."""
+    try:
+        return get_hanzi_page(char, agent=agent).encode()
+    except OSError as err:  # base of both requests and urllib errors
+        response = getattr(err, "response", None)
+        if getattr(response, "status_code", getattr(err, "code", None)) != 404:
+            raise
+        return None
+
+
+def cached_page(char):
+    """The newest cached page of a character, or None."""
+    code = f"{ord(char):04X}"
+    paths = (SAVED / f"{code}.gz", PAGES / f"{code}.html.gz")
+    return max((p for p in paths if p.exists()), key=lambda p: p.stat().st_mtime, default=None)
+
+
+def keep_page(path, data, record, earlier):
+    """Cache a page and return where; a doubtful one never shadows an earlier page."""
+    if earlier and problems(record):
+        path = CACHE / "rejected" / path.name
+    write(path, gzip.compress(data))
+    return path
+
+
+def fetch_txcx(chars, args):
+    """Yield records from cached pages; download the missing ones, or all with --refresh."""
+    pause = unusable = 0
+    for char in chars:
+        cache = cached_page(char)
+        fresh = args.refresh or not cache
+        if fresh:
+            time.sleep(pause)
+            pause = max(args.delay, MIN_DELAY)
+            html = request_page(char, args.agent)
+        else:
+            html = gzip.decompress(cache.read_bytes()) or None  # empty file: a cached 404
+        record = None
+        if html is not None:
+            if not (record := parse(html)):
+                sys.exit(f"{char}: page does not parse (blocked or new layout?), stopping")
+            if record["char"] != char:
+                print(f"{char}: got the page of {record['char']}, skipped", file=sys.stderr)
+                continue
+        page = cache
+        if fresh and (record or not cache):  # a 404 never replaces a cached page
+            page = keep_page(PAGES / f"{ord(char):04X}.html.gz", html or b"", record, cache)
+            unusable = unusable + 1 if record and problems(record) and not args.force else 0
+            if unusable == MAX_UNUSABLE:
+                sys.exit(f"{char}: {unusable} unusable pages in a row (new layout?), stopping")
+        if record:
+            yield stamp(record, page.stat().st_mtime)
+        else:
+            print(f"{char}: not on the site", file=sys.stderr)
+
+
+def fetch_open(chars, _args):
+    for record in opendata.fetch(dict.fromkeys(chars)):
+        path = CACHE / "records" / f"{record['codepoint']}.json"
+        write(path, json.dumps(record, ensure_ascii=False, indent=1).encode())
+        yield record
+
+
+# A new data source: add its generator here and its name to web/app.js and web/store.js.
+FETCHERS = {"txcx": fetch_txcx, "open": fetch_open}
+
+
+def import_page(item):
+    """A saved page's record; its download time is the file's modification time."""
+    if item == "-":
+        data, when = sys.stdin.buffer.read(), time.time()
+    else:
+        data, when = Path(item).read_bytes(), Path(item).stat().st_mtime
+    if not (record := parse(data)):
+        sys.exit(f"{item}: not a character page (saved the verification page?)")
+    path = SAVED / f"{record['codepoint']}.gz"
+    path = keep_page(path, data, record, cached_page(record["char"]))
+    os.utime(path, (when, when))  # export.py stamps the record from this
+    return stamp(record, when)
+
+
+def save(records, folder, force=False):
+    """Store the records; those received before an error or Ctrl-C are kept."""
+    found = []
+    try:
+        for record in records:
+            found.append(record)
+            print(f"{len(found)}: {record['char']}", flush=True)
+    finally:
+        if found:
+            report(folder, *merge(found, folder, force))
+            reindex(folder)
+
+
+def is_hanzi(char):
+    return "\u3400" <= char <= "\u9fff" or char >= "\U00020000"
+
+
+def split_items(items):
+    """Separate page files (- is stdin) from Chinese characters."""
+    files, chars = [], []
+    for item in items:
+        if item == "-" or Path(item).is_file():
+            files.append(item)
+        elif found := [c for c in item if is_hanzi(c)]:
+            chars += found
+        else:
+            sys.exit(f"{item}: neither a file nor Chinese characters")
+    return files, chars
+
+
+def positive(text):
+    if (value := int(text)) < 1:
+        raise ValueError
+    return value
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    what = parser.add_mutually_exclusive_group(required=True)
+    what.add_argument("items", nargs="*", default=[], help="characters, page files, or -")
+    what.add_argument("-n", "--random", type=positive, metavar="N",
+                      help="N random common characters that are not stored yet")
+    what.add_argument("--common", action="store_true", help="all common characters")
+    parser.add_argument("--refresh", action="store_true",
+                        help="download again, also stored characters")
+    parser.add_argument("--force", action="store_true",
+                        help="store even if fields are missing or the stored record is better")
+    parser.add_argument("--source", choices=FETCHERS,
+                        help="data source (default: txcx; open with --common)")
+    parser.add_argument("--out", type=Path, default=OUT, help="data folder (default: web/data)")
+    parser.add_argument("--delay", type=float, default=10.0,
+                        help=f"seconds between site requests (min {MIN_DELAY:g})")
+    parser.add_argument("--agent", default=UA, help="User-Agent for site requests")
+    return parser.parse_args(argv)
+
+
+def run(args):
+    files, chars = split_items(args.items)
+    if files:  # browser pages are always txcx data
+        save(map(import_page, files), args.out / "txcx", args.force)
+    if not (chars or args.random or args.common):
+        return
+    source = args.source or ("open" if args.common else "txcx")
+    folder = args.out / source
+    have = stored(folder)
+    if chars:
+        wanted = chars
+    elif args.refresh and args.random:
+        wanted = sorted(have)
+    else:
+        wanted = opendata.common_chars()
+    todo = [char for char in dict.fromkeys(wanted) if args.refresh or char not in have]
+    if chars and (skipped := [char for char in dict.fromkeys(chars) if char not in todo]):
+        print(f"already stored: {''.join(skipped)}")
+    if args.random:
+        todo = random.sample(todo, min(args.random, len(todo)))
+    if todo:
+        if args.refresh and source == "open":
+            for name in opendata.SOURCES:
+                opendata.download(name, again=True)
+        save(FETCHERS[source](todo, args), folder, args.force)
+    elif not chars:
+        print(f"nothing left to fetch for {folder}")
+
+
+def main():
+    try:
+        run(parse_args())
+    except OSError as err:
+        sys.exit(f"stopping: {err}")
+
+
+if __name__ == "__main__":
+    main()
