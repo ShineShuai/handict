@@ -1,6 +1,7 @@
 # handict
 
-自建汉字字典网页：限速抓取 → 缓存页面 → 解析 → 静态 JSON。需 Python ≥3.9 和 `requests`（`pip install requests`）。
+自建汉字字典网页：限速抓取 → 缓存页面 → 解析 → 静态 JSON。需 Python ≥3.9。
+抓取通晓页面另需第三方 `txcx.py`（提供 `get_hanzi_page`、`UA`），放在仓库根目录，依赖按其说明安装。
 
 ## 使用
 纯静态网页（`web/`），无后端。数据存在你选的本地文件夹，需桌面版 Chrome 或 Edge。
@@ -11,6 +12,7 @@ python3 -m unittest                      # 自测（含 testdata 黄金样本；
 - 部署：推送到 GitHub，Settings → Pages → Source 选 “GitHub Actions”。
 - 设置里选数据文件夹；已有数据：把 `web/data` 复制到别处再选它。
 - 导入：设置里“导入网页”，或直接拖入、粘贴字页。
+- 数据文件夹有改动（如 `fetch.py`、`export.py` 写入）时网页自动重新读取。
 
 ## 抓取
 ```bash
@@ -25,7 +27,9 @@ python3 export.py --rebuild           # 只用缓存重建；会丢数据时拒�
 ```
 - `--source txcx|open`：数据来源，默认 `txcx`（`--common` 默认 `open`）。
 - `--out DIR`：数据文件夹，默认 `web/data`；可直接指向网页里选的文件夹。
-- `--delay 秒`：官网请求间隔，默认 10，最少 5。
+- `--delay 秒`、`--max-delay 秒`：官网请求间隔在两者之间按正态分布随机
+  （均值为中点，σ = 范围/6，超出重抽）。默认 10–20，最短 5；`--max-delay` 默认为 `--delay` 的 2 倍。
+- 写入后会报告该数据来源的总字数。
 - 记录在运行结束时写入（出错或 Ctrl-C 也会写入）。合并从不删除记录。
 - 覆盖规则（命令行与网页相同）：新记录缺核心字段（拼音、部首、笔画；通晓页面还需释义）、
   版本较旧、下载时间较早、或会清空已有字段时跳过并报告。`--force`（网页为确认框）可强制写入。

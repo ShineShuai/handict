@@ -2,6 +2,8 @@
 // export.py writes). IndexedDB only remembers which folder that is.
 const STORES = ["txcx", "open"];
 const SHARD_BITS = 8;
+const SETTLE_MS = 500; // writers touch many files: report once they pause
+const POLL_MS = 2000; // only without a FileSystemObserver
 
 export const canUseFolders = "showDirectoryPicker" in globalThis;
 
@@ -33,8 +35,8 @@ async function shardFolder(folder, store, create) {
   return sub.getDirectoryHandle("c", { create });
 }
 
-export async function readAll(folder) {
-  const rows = [];
+// Every record file of every store.
+async function* shardFiles(folder) {
   for (const store of STORES) {
     let shards;
     try {
@@ -44,13 +46,49 @@ export async function readAll(folder) {
       throw error;
     }
     for await (const [name, handle] of shards.entries()) {
-      if (!name.endsWith(".json")) continue;
-      const records = Object.values(JSON.parse(await (await handle.getFile()).text()));
-      rows.push(...records.filter((r) => r?.char && Array.isArray(r.pinyin))
-        .map((record) => ({ ...record, store })));
+      if (name.endsWith(".json")) yield { store, name, handle };
     }
   }
+}
+
+export async function readAll(folder) {
+  const rows = [];
+  for await (const { store, handle } of shardFiles(folder)) {
+    const records = Object.values(JSON.parse(await (await handle.getFile()).text()));
+    rows.push(...records.filter((r) => r?.char && Array.isArray(r.pinyin))
+      .map((record) => ({ ...record, store })));
+  }
   return rows;
+}
+
+// Differs whenever a record file appears, disappears or is rewritten.
+export async function fingerprint(folder) {
+  const files = [];
+  for await (const { store, name, handle } of shardFiles(folder)) {
+    const { lastModified, size } = await handle.getFile();
+    files.push(`${store}/${name} ${lastModified} ${size}`);
+  }
+  return files.sort().join("\n");
+}
+
+// Calls `changed` after files in the folder change. Returns a function that stops watching.
+export async function watchFolder(folder, changed) {
+  let timer;
+  const settle = () => {
+    clearTimeout(timer);
+    timer = setTimeout(changed, SETTLE_MS);
+  };
+  try {
+    const observer = new FileSystemObserver(settle);
+    await observer.observe(folder, { recursive: true });
+    return () => {
+      clearTimeout(timer);
+      observer.disconnect();
+    };
+  } catch { // no observer in this browser, or it can't watch this folder
+    const poll = setInterval(changed, POLL_MS);
+    return () => clearInterval(poll);
+  }
 }
 
 const isSample = (record) => record.source?.startsWith("sample") ?? false;

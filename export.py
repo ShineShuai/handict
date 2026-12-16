@@ -141,8 +141,9 @@ def merge(records, folder, force=False, dry_run=False):
     return changes, skipped
 
 
-def report(title, changes, skipped):
-    print(f"{title}: {len(changes)} added or updated, {len(skipped)} skipped")
+def report(title, changes, skipped, total):
+    print(f"{title}: {len(changes)} added or updated, {len(skipped)} skipped, "
+          f"{total} characters in store")
     for kind in ("added", "updated"):
         if chars := "".join(c for c, k in changes.items() if k == kind):
             print(f"  {kind}: {chars[:60]}{'…' if len(chars) > 60 else ''}")
@@ -151,7 +152,7 @@ def report(title, changes, skipped):
 
 
 def reindex(folder):
-    """Rebuild index.json, text.json and meta.json from all shards."""
+    """Rebuild index.json, text.json and meta.json from all shards; return the record count."""
     keys = [*LABELS.values(), "words", "english", "sections"]
     coverage = Counter(dict.fromkeys(keys, 0))
     rows, texts = [], {}
@@ -170,6 +171,7 @@ def reindex(folder):
     }
     for name, value in files.items():
         write(folder / f"{name}.json", dumps(value).encode())
+    return len(rows)
 
 
 def open_records():
@@ -204,9 +206,11 @@ def export(out=OUT, force=False, dry_run=False):
     for name, records in SOURCES.items():
         folder = out / name
         changes, skipped = merge(oldest_first(records()), folder, force, dry_run)
-        if not dry_run:
-            reindex(folder)
-        report(f"{folder}{' (dry run)' if dry_run else ''}", changes, skipped)
+        if dry_run:  # the count a real run would leave
+            total = len(load(folder)) + list(changes.values()).count("added")
+        else:
+            total = reindex(folder)
+        report(f"{folder}{' (dry run)' if dry_run else ''}", changes, skipped, total)
 
 
 def rebuild(out=OUT, force=False, dry_run=False):
@@ -216,8 +220,8 @@ def rebuild(out=OUT, force=False, dry_run=False):
         folder, fresh = out / name, out / f"{name}.new"
         shutil.rmtree(fresh, ignore_errors=True)  # left over from an interrupted run
         merge(oldest_first(records()), fresh, force)
-        built, lost = load(fresh), {}
-        for char, old in load(folder).items():
+        built, lost, current = load(fresh), {}, load(folder)
+        for char, old in current.items():
             if char not in built:
                 lost[char] = "not in cache or unusable"
             elif built[char] != old and (reason := conflict(old, built[char])):
@@ -227,13 +231,15 @@ def rebuild(out=OUT, force=False, dry_run=False):
             print(f"  {char}: {reason}")
         if dry_run or (lost and not force):
             shutil.rmtree(fresh, ignore_errors=True)
-            print("  unchanged" + ("" if dry_run else " (--force replaces it anyway)"))
+            hint = "" if dry_run else " (--force replaces it anyway)"
+            print(f"  unchanged, {len(current)} characters in store{hint}")
             continue
         reindex(fresh)
         if folder.exists():
             folder.rename(out / f"{name}.{suffix}")
             print(f"  old data kept in {name}.{suffix}")
         fresh.rename(folder)
+        print(f"  {len(built)} characters in store")
 
 
 if __name__ == "__main__":

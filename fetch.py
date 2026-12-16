@@ -18,7 +18,7 @@ from pathlib import Path
 from txcx import get_hanzi_page, UA
 
 import opendata
-from export import OUT, SAVED, merge, problems, reindex, report, stored, write
+from export import OUT, SAVED, load, merge, problems, reindex, report, stored, write
 from parse import CACHE, PAGES, parse, stamp
 
 MIN_DELAY = 5.0
@@ -34,6 +34,13 @@ def request_page(char, agent):
         if getattr(response, "status_code", getattr(err, "code", None)) != 404:
             raise
         return None
+
+
+def random_delay(low, high):
+    """Seconds in [low, high], normally distributed around the middle; outliers are redrawn."""
+    while not low <= (delay := random.gauss((low + high) / 2, (high - low) / 6)) <= high:
+        pass
+    return delay
 
 
 def cached_page(char):
@@ -59,7 +66,7 @@ def fetch_txcx(chars, args):
         fresh = args.refresh or not cache
         if fresh:
             time.sleep(pause)
-            pause = max(args.delay, MIN_DELAY)
+            pause = random_delay(args.delay, args.max_delay)
             html = request_page(char, args.agent)
         else:
             html = gzip.decompress(cache.read_bytes()) or None  # empty file: a cached 404
@@ -115,9 +122,8 @@ def save(records, folder, force=False):
             found.append(record)
             print(f"{len(found)}: {record['char']}", flush=True)
     finally:
-        if found:
-            report(folder, *merge(found, folder, force))
-            reindex(folder)
+        changes, skipped = merge(found, folder, force)
+        report(folder, changes, skipped, reindex(folder) if found else len(load(folder)))
 
 
 def is_hanzi(char):
@@ -159,9 +165,17 @@ def parse_args(argv=None):
                         help="data source (default: txcx; open with --common)")
     parser.add_argument("--out", type=Path, default=OUT, help="data folder (default: web/data)")
     parser.add_argument("--delay", type=float, default=10.0,
-                        help=f"seconds between site requests (min {MIN_DELAY:g})")
+                        help=f"shortest pause between site requests, seconds (min {MIN_DELAY:g})")
+    parser.add_argument("--max-delay", type=float,
+                        help="longest pause (default: 2 x delay)")
     parser.add_argument("--agent", default=UA, help="User-Agent for site requests")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    args.delay = max(args.delay, MIN_DELAY)
+    if args.max_delay is None:
+        args.max_delay = 2 * args.delay
+    elif args.max_delay < args.delay:
+        parser.error(f"--max-delay must be at least the delay ({args.delay:g} s)")
+    return args
 
 
 def run(args):
@@ -189,8 +203,8 @@ def run(args):
             for name in opendata.SOURCES:
                 opendata.download(name, again=True)
         save(FETCHERS[source](todo, args), folder, args.force)
-    elif not chars:
-        print(f"nothing left to fetch for {folder}")
+    else:
+        print(f"{folder}: nothing to fetch, {len(load(folder))} characters in store")
 
 
 def main():

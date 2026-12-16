@@ -2,15 +2,18 @@ import contextlib
 import gzip
 import io
 import json
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
-import requests
-
 import export
-import fetch
+
+# Stands in for the third-party txcx.py: the tests never call it.
+sys.modules["txcx"] = types.SimpleNamespace(UA="test-agent", get_hanzi_page=None)
+import fetch  # noqa: E402
 
 PAGE = """<html><body><div>拼音：x</div><div>部首：月部</div><div>总笔画：10</div>
 <div>汉字结构：左右结构</div><div>统一码：{:04X}</div><h2>基本字义</h2><p>义</p></body></html>"""
@@ -26,9 +29,9 @@ def record(char, **fields):
 
 
 def not_found(char, **_):
-    response = requests.Response()
-    response.status_code = 404
-    raise requests.HTTPError(response=response)
+    error = OSError("not found")  # shaped like requests.HTTPError
+    error.response = types.SimpleNamespace(status_code=404)
+    raise error
 
 
 class FetchTest(unittest.TestCase):
@@ -37,8 +40,9 @@ class FetchTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         self.out = root / "data"
+        self.sleep = mock.Mock()
         for target, value in [("fetch.PAGES", root / "pages"), ("fetch.SAVED", root / "saved"),
-                              ("fetch.CACHE", root), ("fetch.time.sleep", mock.Mock()),
+                              ("fetch.CACHE", root), ("fetch.time.sleep", self.sleep),
                               ("fetch.opendata.common_chars", lambda: list("朗明达好"))]:
             patcher = mock.patch(target, value)
             patcher.start()
@@ -169,6 +173,32 @@ class FetchTest(unittest.TestCase):
         self.assertNotIn("明", self.stored())
         backup = next(self.out.glob("txcx.bak-*"))
         self.assertEqual(export.stored(backup), set("朗明"))
+
+    def test_delays_vary_within_the_range(self):
+        self.run_fetch("朗明达好", "--delay", "8", "--max-delay", "9")
+        first, *pauses = [call.args[0] for call in self.sleep.call_args_list]
+        self.assertEqual((first, len(pauses)), (0, 3))
+        self.assertTrue(all(8 <= pause <= 9 for pause in pauses), pauses)
+        self.assertEqual(len(set(pauses)), 3)
+        samples = [fetch.random_delay(10, 20) for _ in range(2000)]
+        self.assertTrue(10 <= min(samples) and max(samples) <= 20)
+        self.assertAlmostEqual(sum(samples) / len(samples), 15, delta=0.5)
+        self.assertEqual(fetch.random_delay(7, 7), 7)
+
+    def test_delay_defaults_and_limits(self):
+        args = fetch.parse_args(["朗", "--delay", "1"])
+        self.assertEqual((args.delay, args.max_delay), (5, 10))
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            fetch.parse_args(["朗", "--max-delay", "9"])
+
+    def test_reports_store_total(self):
+        self.run_fetch("朗明")
+        self.assertIn("2 added or updated, 0 skipped, 2 characters in store", self.output)
+        self.run_fetch("朗明")
+        self.assertIn("nothing to fetch, 2 characters in store", self.output)
+        for options in [{"dry_run": True}, {}]:  # export adds the sample 达
+            self.assertIn("1 added or updated, 0 skipped, 3 characters in store",
+                          self.export(**options))
 
     def test_items_and_random_are_exclusive(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):

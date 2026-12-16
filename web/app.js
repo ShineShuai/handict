@@ -1,7 +1,8 @@
 import { compile, lookupCandidates } from "./query.js";
 import { parsePage, siteUrl } from "./parse.js";
 import {
-  allowed, canUseFolders, readAll, rememberFolder, savedFolder, writeAll,
+  allowed, canUseFolders, fingerprint, readAll, rememberFolder, savedFolder, watchFolder,
+  writeAll,
 } from "./store.js";
 
 const SOURCES = { txcx: "通晓页面", open: "开源数据" }; // same names as export.py
@@ -36,6 +37,9 @@ let hits = []; // characters matching the search
 let shown = 0; // how many hits have tiles
 let scope = "all";
 let folder; // the data folder, once access is granted
+let seen; // fingerprint of its record files as last read
+let stopWatching;
+let syncing = Promise.resolve(); // reloads run one after another
 let remembered; // last session's folder, not yet re-allowed
 let chosen; // source picked for the open entry
 
@@ -49,6 +53,9 @@ const link = (char) => el("a", { href: `#${char}`, textContent: char });
 const hex = (char) => char.codePointAt(0).toString(16).toUpperCase();
 const current = () => decodeURIComponent(location.hash.slice(1));
 const sourcesOf = (char) => Object.keys(SOURCES).filter((s) => data[s].index.has(char));
+// "通晓页面共 N 字" for each store.
+const totals = (stores = Object.keys(SOURCES)) =>
+  stores.map((s) => `${SOURCES[s]}共 ${data[s].index.size} 字`).join("，");
 const segmented = (options, selected, pick) => Object.entries(options).map(([value, label]) =>
   el("button", { ariaPressed: String(value === selected), onclick: () => pick(value) }, label));
 const lookup = (char) => el("form",
@@ -390,7 +397,9 @@ async function store(records) {
   sortChars();
   buildFilters();
   await search();
-  status.textContent ||= `已存入 ${written.length} 字`;
+  const failed = status.textContent.startsWith("没认出") ? `；${status.textContent}` : "";
+  const stores = [...new Set(written.map((row) => row.store))];
+  status.textContent = `已存入 ${written.length} 字，${totals(stores)}${failed}`;
   const last = written.at(-1).char;
   if (current() === last) await showEntry();
   else location.hash = last;
@@ -476,19 +485,60 @@ function buildFilters() {
   $("#filters").replaceChildren(...selects, el("button", { onclick: clear }, "清除"));
 }
 
+// The fingerprint is taken first, so a write during the read counts as another change.
+async function read(handle) {
+  return { stamp: await fingerprint(handle), rows: await readAll(handle) };
+}
+
+function load(handle, { stamp, rows }) {
+  Object.values(data).forEach(({ index }) => index.clear());
+  rows.forEach(addRow);
+  folder = handle;
+  seen = stamp;
+  $("#folder-name").textContent = `${handle.name}（${rows.length} 条记录）`;
+}
+
 async function connect(handle) {
-  let rows;
   try {
-    rows = await readAll(handle);
+    load(handle, await read(handle));
   } catch (error) {
     status.textContent = `读不了文件夹“${handle.name}”：${error.message}`;
     return;
   }
-  Object.values(data).forEach(({ index }) => index.clear());
-  rows.forEach(addRow);
-  folder = handle;
-  $("#folder-name").textContent = `${handle.name}（${rows.length} 条记录）`;
   await refresh();
+  stopWatching?.();
+  stopWatching = await watchFolder(handle, scheduleSync);
+  scheduleSync(); // for anything written before the watch began
+}
+
+// Show what another program (fetch.py, export.py) or tab has written, keeping the list
+// position, a preview and an unchanged entry as they are.
+async function sync() {
+  const handle = folder;
+  try {
+    if (await fingerprint(handle) === seen) return;
+    const found = await read(handle);
+    if (handle !== folder) return; // another folder was picked meanwhile
+    const entry = () => JSON.stringify(
+      sourcesOf(current()).map((s) => data[s].index.get(current())));
+    const [before, had, rendered] = [entry(), totals(), shown];
+    const { scrollTop, scrollLeft } = results;
+    load(handle, found);
+    sortChars();
+    buildFilters();
+    await search();
+    while (shown < Math.min(rendered, hits.length)) renderMore();
+    const previewing = view.querySelector(".notice");
+    if (!previewing && (current() === "check" || entry() !== before)) await showEntry();
+    results.scrollTo(scrollLeft, scrollTop);
+    if (totals() !== had) status.textContent = `数据已更新：${totals()}`;
+  } catch (error) {
+    console.warn(error); // e.g. a file replaced mid-read: that write triggers another round
+  }
+}
+
+function scheduleSync() {
+  syncing = syncing.then(sync);
 }
 
 async function pick() {
@@ -518,6 +568,9 @@ $("#pick").disabled = !canUseFolders;
 renderScope();
 query.oninput = () => { setList(true); search(); }; // results must be visible
 window.onhashchange = showEntry;
+document.addEventListener("visibilitychange", () => { // in case a change event was missed
+  if (folder && !document.hidden) scheduleSync();
+});
 if (canUseFolders) remembered = await savedFolder().catch(() => undefined);
 if (remembered && await allowed(remembered, false)) await connect(remembered);
 else await refresh();
