@@ -1,17 +1,18 @@
 import { compile, lookupCandidates } from "./query.js";
 import { parsePage, siteUrl } from "./parse.js";
+import { dropdown, el, toggles } from "./controls.js";
+import { FILTERS, sortValues, valuesOf } from "./filters.js";
 import {
   allowed, canUseFolders, fingerprint, readAll, rememberFolder, savedFolder, watchFolder,
   writeAll,
 } from "./store.js";
 
 const SOURCES = { txcx: "通晓页面", open: "开源数据" }; // same names as export.py
+const SHORT = { txcx: "通晓", open: "开源" };
 const SCOPES = { all: "全部", ...SOURCES };
-const FILTERS = {
-  radical: "部首", strokes: "总笔画", structure: "结构", wuxing: "五行", frequency: "常用度",
-};
 const LABELS = {
-  ...FILTERS, traditional: "繁体", pinyin: "拼音", zhuyin: "注音", radical_extra: "部外笔画",
+  radical: "部首", strokes: "总笔画", structure: "结构", wuxing: "五行", frequency: "常用度",
+  traditional: "繁体", pinyin: "拼音", zhuyin: "注音", radical_extra: "部外笔画",
   wubi: "五笔", cangjie: "仓颉", zhengma: "郑码", sijiao: "四角", telegraph: "电码",
   quwei: "区码", tgh: "规范编号", codepoint: "统一码", composition: "汉字组成",
   jixiong: "吉凶寓意", variants: "异体字", stroke_shapes: "笔顺", stroke_order: "笔顺编号",
@@ -21,7 +22,7 @@ const LABELS = {
 const FACTS = ["radical", "radical_extra", "strokes", "structure", "wuxing", "jixiong",
   "traditional", "variants"];
 const DETAILS = ["composition", "components", "decomposition", "stroke_order", "frequency",
-  "wubi", "cangjie", "zhengma", "sijiao", "telegraph", "quwei", "tgh"];
+  "wubi", "cangjie", "zhengma", "sijiao", "telegraph", "quwei", "tgh", "level"];
 const ORIGINS = { page: "导入的网页", "open data": "开源数据" };
 const CHAR_LINKS = new Set(["traditional", "variants"]);
 const BATCH = 200;
@@ -42,15 +43,14 @@ let folder; // the data folder, once access is granted
 let seen; // fingerprint of its record files as last read
 let stopWatching;
 let syncing = Promise.resolve(); // reloads run one after another
+let reloadTimer;
+let lastReload = 0;
+let watching = 0; // counts calls of follow(), to drop superseded ones
+let fetchable = []; // sources this page's server (serve.py) can download from
+const pending = new Set(); // downloads under way, as source + char
 let remembered; // last session's folder, not yet re-allowed
 let chosen; // source picked for the open entry
 
-// textContent / text nodes only: scraped data is never interpreted as HTML.
-const el = (tag, props = {}, ...children) => {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children);
-  return node;
-};
 const link = (char) => el("a", { href: `#${char}`, textContent: char });
 const hex = (char) => char.codePointAt(0).toString(16).toUpperCase();
 const current = () => decodeURIComponent(location.hash.slice(1));
@@ -119,8 +119,12 @@ function showMissing() {
   const hint = (text) => el("p", { className: "muted" }, text);
   const nodes = [];
   if (missing.length) {
-    const buttons = missing.map((char) => el("button", { name: "q", value: char }, char));
-    nodes.push(hint(`官网页面未收录（${missing.length}），点字打开：`), el("form",
+    const inApp = fetchable.length > 0;
+    const buttons = missing.map((char) => el("button", inApp
+      ? { type: "button", onclick: () => { location.hash = char; } }
+      : { name: "q", value: char }, char));
+    nodes.push(hint(inApp ? `未收录（${missing.length}），点字查看并下载：`
+      : `官网页面未收录（${missing.length}），点字打开：`), el("form",
       { method: "post", action: "https://zidian.txcx.com/", target: "_blank" }, ...buttons));
   }
   for (const letter of initials) {
@@ -139,9 +143,12 @@ async function search() {
   try {
     const { match } = compile(query.value);
     const wanted = scope === "all" ? Object.keys(SOURCES) : [scope];
-    const passes = (entry) => entry && match(entry) && Object.entries(filters).every(
-      ([key, select]) => select.hidden || !select.value
-        || filterValues(entry, key).includes(select.value));
+    const active = Object.entries(filters)
+      .filter(([, control]) => !control.node.hidden && control.picked().length)
+      .map(([key, control]) => [key, new Set(control.picked())]);
+    const passes = (entry) => entry && match(entry)
+      && active.every(([key, picked]) => valuesOf(entry, key).some((v) => picked.has(v)));
+    showFiltering(active);
     hits = chars.filter((char) => wanted.some((s) => passes(data[s].index.get(char))));
     count.textContent = `${hits.length} 字`;
     showMissing();
@@ -168,9 +175,11 @@ const pair = (name, ...value) => el("div", {}, el("dt", {}, name), el("dd", {}, 
 
 function pairs(record, keys) {
   return keys.flatMap((key) => {
-    const values = [record[key] ?? []].flat().filter((value) => value !== "");
+    const raw = key in FILTERS ? valuesOf(record, key) : [record[key] ?? []].flat();
+    const values = raw.filter((value) => value !== "");
     if (!values.length) return [];
-    return pair(LABELS[key], ...(CHAR_LINKS.has(key) ? values.map(link) : [values.join(" ")]));
+    return pair(LABELS[key] ?? FILTERS[key].label,
+      ...(CHAR_LINKS.has(key) ? values.map(link) : [values.join(" ")]));
   });
 }
 
@@ -239,7 +248,8 @@ function entryNode(char, record, owners, source) {
         el("p", { className: "reading" }, record.pinyin.join(" "),
           el("small", {}, record.zhuyin ?? "")),
         arrow("›", "下一个字", 1)),
-      el("div", { className: "segmented", ariaLabel: "词条来源" }, ...tabs)),
+      el("div", { className: "segmented", ariaLabel: "词条来源" }, ...tabs),
+      el("div", { className: "downloads" }, ...downloads(char))),
     el("dl", {}, ...pairs(record, FACTS)),
     toc);
   return el("article", { className: "entry" }, hero, body);
@@ -282,6 +292,60 @@ const homeNodes = () => [el("div", { className: "home" },
 
 const page = (...nodes) => el("div", { className: "page" }, ...nodes);
 
+/* ---------- download through serve.py ---------- */
+
+// A plain web server, such as GitHub Pages, has no api/ and so offers no downloads.
+async function findDownloads() {
+  try {
+    const reply = await fetch("api/sources");
+    if (reply.ok) fetchable = (await reply.json()).sources.filter((s) => s in SOURCES);
+  } catch { /* no server */ }
+}
+
+const lacks = (source, char) => {
+  const entry = data[source].index.get(char);
+  return !entry || Boolean(entry.source?.startsWith("sample"));
+};
+
+function downloads(char) {
+  return fetchable.filter((s) => folder && lacks(s, char)).map((source) => {
+    const busy = pending.has(source + char);
+    const title = source === "open" ? "首次使用要先下载开源数据包，可能需几分钟" : "";
+    return el("button", { disabled: busy, title, onclick: () => download(source, char) },
+      busy ? `下载中（${SHORT[source]}）…` : `⤓ 下载到${SOURCES[source]}`);
+  });
+}
+
+async function download(source, char) {
+  pending.add(source + char);
+  await showEntry();
+  try {
+    const reply = await fetch("api/fetch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source, char }),
+    });
+    const { record, error } = await reply.json().catch(() => ({}));
+    if (!record) throw new Error(error ?? `服务器返回 ${reply.status}`);
+    pending.delete(source + char);
+    if (current() === char) chosen = source;
+    await store([record], false); // false: stay put if the user has moved on
+  } catch (error) {
+    const reason = error instanceof TypeError ? "连不上本地服务 serve.py" : error.message;
+    status.textContent = `没能下载“${char}”：${reason}`;
+    pending.delete(source + char);
+    if (current() === char) await showEntry();
+  }
+}
+
+function missingNodes(char) {
+  const offline = el("p", { className: "muted" },
+    "在电脑上运行 python3 serve.py 并打开它显示的网址，即可在此一键下载。");
+  return [el("p", {}, `“${char}”还没有收录。`),
+    el("div", { className: "downloads" }, ...downloads(char)), lookup(char),
+    ...(fetchable.length ? [] : [offline])];
+}
+
 async function showEntry() {
   const char = current();
   highlight();
@@ -292,7 +356,7 @@ async function showEntry() {
     else {
       const owners = sourcesOf(char);
       const source = owners.includes(chosen) ? chosen : owners[0];
-      if (!source) node = page(el("p", {}, `“${char}”还没有收录。`), lookup(char));
+      if (!source) node = page(...missingNodes(char));
       else {
         const record = data[source].index.get(char);
         node = entryNode(char, record, owners, source);
@@ -370,7 +434,7 @@ function preview(record) {
   view.replaceChildren(article);
 }
 
-async function store(records) {
+async function store(records, follow = true) {
   if (!folder) {
     preview(records[0]);
     status.textContent = "未存入：请先在设置里选择数据文件夹";
@@ -405,7 +469,7 @@ async function store(records) {
   status.textContent = `已存入 ${written.length} 字，${totals(stores)}${failed}`;
   const last = written.at(-1).char;
   if (current() === last) await showEntry();
-  else location.hash = last;
+  else if (follow) location.hash = last;
 }
 
 status.onclick = () => { status.textContent = ""; };
@@ -449,7 +513,12 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   const inList = event.target === query || results.contains(event.target);
-  if (!inList || !hits.length || event.isComposing) return;
+  if (!inList || event.isComposing) return;
+  if (!hits.length) { // Enter on a character that isn't collected shows it
+    const typed = query.value.trim();
+    if (event.key === "Enter" && /^\p{Script=Han}$/u.test(typed)) location.hash = typed;
+    return;
+  }
   const delta = { ArrowDown: 1, ArrowUp: -1 }[event.key];
   if (delta) {
     event.preventDefault();
@@ -471,43 +540,45 @@ function renderScope() {
   }));
 }
 
-// What an entry offers a filter. 常用度 lists several tags, often run together.
-function filterValues(entry, key) {
-  const value = String(entry[key] ?? "");
-  if (!value) return [];
-  if (key !== "frequency") return [value];
-  return value.split(/\s+/).flatMap((word) => word.match(/.+?(?:字表|字|表)|.+$/g) ?? []);
-}
+const notes = el("p", { className: "muted note" });
 
 function createFilters() {
-  for (const [key, label] of Object.entries(FILTERS)) {
-    filters[key] = el("select", { onchange: search, ariaLabel: label });
+  for (const [key, { label, multiple, wide }] of Object.entries(FILTERS)) {
+    filters[key] = (multiple ? toggles : dropdown)(label, search);
+    if (wide) filters[key].node.className = "wide";
   }
-  const selects = Object.values(filters);
+  const controls = Object.values(filters);
   const clear = () => {
-    selects.forEach((select) => { select.value = ""; });
+    controls.forEach((control) => control.clear());
     search();
   };
-  $("#filters").replaceChildren(...selects, el("button", { onclick: clear }, "清除"));
+  $("#filters").replaceChildren(...controls.map((control) => control.node),
+    el("button", { onclick: clear }, "清除"), notes);
 }
 
 // Offer the selected source's values and hide a filter it has none for.
 function buildFilters() {
   const wanted = scope === "all" ? Object.keys(SOURCES) : [scope];
-  const entries = wanted.flatMap((s) => [...data[s].index.values()]);
-  for (const [key, select] of Object.entries(filters)) {
-    const values = new Set(entries.flatMap((entry) => filterValues(entry, key)));
-    select.hidden = !values.size;
-    const picked = select.value;
-    if (picked) values.add(picked); // remembered, though ignored while hidden
-    const options = [...values]
-      .sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }));
-    const listed = [...select.options].slice(1).map((option) => option.value);
-    if (JSON.stringify(options) === JSON.stringify(listed)) continue; // keep it open
-    select.replaceChildren(new Option(FILTERS[key], ""),
-      ...options.map((value) => new Option(value)));
-    select.value = picked;
+  const stocked = wanted.filter((s) => data[s].index.size);
+  for (const [key, control] of Object.entries(filters)) {
+    const found = stocked.map((s) =>
+      [s, [...data[s].index.values()].flatMap((entry) => valuesOf(entry, key))]);
+    const values = new Set(found.flatMap(([, list]) => list));
+    const owners = found.filter(([, list]) => list.length).map(([s]) => SHORT[s]);
+    const { label, names } = FILTERS[key];
+    control.node.hidden = !values.size;
+    const title = owners.length < stocked.length ? `${label}（仅${owners.join("、")}）` : label;
+    control.picked().forEach((v) => values.add(v)); // remembered, though ignored while hidden
+    control.offer(sortValues(key, values), title, (v) => names?.[v] ?? v);
   }
+}
+
+// How many filters apply, and what the chosen 常用度 and 字级 mean.
+function showFiltering(active) {
+  $("#filter-title").textContent = active.length ? `筛选（${active.length}）` : "筛选";
+  notes.textContent = active.flatMap(([key, picked]) => [...picked]
+    .filter((v) => FILTERS[key].notes?.[v])
+    .map((v) => `${v}：${FILTERS[key].notes[v]}`)).join("；");
 }
 
 // The fingerprint is taken first, so a write during the read counts as another change.
@@ -520,7 +591,13 @@ function load(handle, { stamp, rows }) {
   rows.forEach(addRow);
   folder = handle;
   seen = stamp;
-  $("#folder-name").textContent = `${handle.name}（${rows.length} 条记录）`;
+  $("#folder-name").textContent = handle.name;
+  showCounts();
+}
+
+function showCounts() {
+  $("#counts").replaceChildren(...Object.entries(SOURCES).map(
+    ([s, name]) => pair(name, `${data[s].index.size} 字`)));
 }
 
 async function connect(handle) {
@@ -531,17 +608,16 @@ async function connect(handle) {
     return;
   }
   await refresh();
-  stopWatching?.();
-  stopWatching = await watchFolder(handle, scheduleSync);
-  scheduleSync(); // for anything written before the watch began
+  await follow();
 }
 
 // Show what another program (fetch.py, export.py) or tab has written, keeping the list
-// position, a preview and an unchanged entry as they are.
+// position, a preview and an unchanged entry as they are. True if anything was reloaded.
 async function sync() {
   const handle = folder;
   try {
-    if (await fingerprint(handle) === seen) return;
+    if (await fingerprint(handle) === seen) return false;
+    lastReload = Date.now();
     const found = await read(handle);
     if (handle !== folder) return; // another folder was picked meanwhile
     const entry = () => JSON.stringify(
@@ -557,13 +633,37 @@ async function sync() {
     if (!previewing && (current() === "check" || entry() !== before)) await showEntry();
     results.scrollTo(scrollLeft, scrollTop);
     if (totals() !== had) status.textContent = `数据已更新：${totals()}`;
+    return true;
   } catch (error) {
     console.warn(error); // e.g. a file replaced mid-read: that write triggers another round
+    return false;
   }
 }
 
+// Reload at most once per chosen interval (seconds, or "off").
 function scheduleSync() {
-  syncing = syncing.then(sync);
+  if (reloadTimer || reload.value === "off") return;
+  const wait = lastReload + 1000 * Number(reload.value) - Date.now();
+  reloadTimer = setTimeout(() => {
+    reloadTimer = undefined;
+    syncing = syncing.then(sync);
+  }, Math.max(0, wait));
+}
+
+// Start or stop watching the folder, as the setting says; "off" costs no CPU at all.
+async function follow() {
+  const round = ++watching;
+  stopWatching?.();
+  clearTimeout(reloadTimer);
+  stopWatching = reloadTimer = undefined;
+  if (!folder || reload.value === "off") return;
+  const stop = await watchFolder(folder, scheduleSync);
+  if (round !== watching) {
+    stop(); // superseded meanwhile
+    return;
+  }
+  stopWatching = stop;
+  scheduleSync(); // for anything written meanwhile
 }
 
 async function pick() {
@@ -587,7 +687,23 @@ async function refresh() {
   await showEntry();
 }
 
-$("#open-settings").onclick = () => $("#settings").showModal();
+$("#open-settings").onclick = () => {
+  showCounts();
+  $("#settings").showModal();
+};
+const reload = $("#reload");
+try { reload.value = localStorage.getItem("reload") ?? "0"; } catch { /* private mode */ }
+if (!reload.value) reload.value = "0"; // a stored choice that is no longer offered
+reload.onchange = () => {
+  try { localStorage.setItem("reload", reload.value); } catch { /* private mode */ }
+  follow();
+};
+$("#refresh").onclick = async () => {
+  $("#settings").close();
+  if (!folder) return;
+  const changed = await (syncing = syncing.then(sync));
+  status.textContent = changed ? `已刷新：${totals()}` : "已是最新";
+};
 $("#pick").onclick = pick;
 $("#pick").disabled = !canUseFolders;
 renderScope();
@@ -597,6 +713,7 @@ window.onhashchange = showEntry;
 document.addEventListener("visibilitychange", () => { // in case a change event was missed
   if (folder && !document.hidden) scheduleSync();
 });
+await findDownloads();
 if (canUseFolders) remembered = await savedFolder().catch(() => undefined);
 if (remembered && await allowed(remembered, false)) await connect(remembered);
 else await refresh();

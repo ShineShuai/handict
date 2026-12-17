@@ -15,7 +15,7 @@
 </header>
 <div class="app">
   <aside id="sidebar">
-    <details><summary>筛选</summary><div id="filters"></div></details>
+    <details><summary id="filter-title">筛选</summary><div id="filters"></div></details>
     <p class="muted legend"><span id="count"></span><i class="txcx"></i>通晓<i class="open"></i>开源</p>
     <div id="missing"></div>
     <div id="results"></div>
@@ -28,8 +28,20 @@
     <section>
       <h3>数据文件夹</h3>
       <p id="folder-name" class="muted">尚未选择</p>
+      <dl id="counts"></dl>
       <button type="button" id="pick">选择文件夹</button>
       <p class="muted">保存为该文件夹下的 txcx/c/*.json 和 open/c/*.json（需 Chrome 或 Edge）</p>
+    </section>
+    <section>
+      <h3>自动刷新</h3>
+      <select id="reload" aria-label="自动刷新">
+        <option value="0">实时：一有变化就刷新</option>
+        <option value="10">最多每 10 秒一次</option>
+        <option value="60">最多每 1 分钟一次</option>
+        <option value="off">关闭</option>
+      </select>
+      <button type="button" id="refresh">立即刷新</button>
+      <p class="muted">只在数据有变化时刷新。字很多时每次约占用 CPU 0.2 秒；嫌频繁可拉长间隔或关闭。</p>
     </section>
     <section>
       <h3>导入</h3>

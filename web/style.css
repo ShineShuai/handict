@@ -36,7 +36,28 @@ button, select, summary, .button { cursor: pointer; }
 #sidebar { display: flex; flex-direction: column; gap: .4rem; width: 21rem; min-width: 13rem;
   max-width: 55vw; padding: .75rem; overflow: hidden; resize: horizontal;
   border-right: 1px solid var(--line); }
-#filters { display: flex; flex-wrap: wrap; gap: .4rem; padding-top: .4rem; }
+#filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr));
+  gap: .4rem; padding-top: .4rem; }
+#filters select, #filters > span > button { width: 100%; min-width: 0; }
+#filters .note, #filters .wide { grid-column: 1 / -1; }
+#filters .note { margin: 0; }
+#filters .note:empty { display: none; }
+.menu { max-width: min(20rem, 92vw); max-height: 18rem; margin: .25rem 0 0; padding: .5rem;
+  overflow: auto; color: var(--ink); background: var(--card); border: 1px solid var(--line);
+  border-radius: .6rem; box-shadow: 0 .5rem 1.5rem rgb(0 0 0 / .2); }
+.menu:popover-open { display: grid; grid-template-columns: repeat(6, 2.75rem); gap: .3rem; }
+.menu button { padding: .1rem 0; }
+.menu [aria-pressed="true"] { color: var(--card); background: var(--accent);
+  border-color: var(--accent); }
+.menu .wide { grid-column: 1 / -1; }
+/* under its button where CSS anchoring exists, else centred as popovers are by default */
+@supports (position-area: bottom) {
+  .menu { position-area: bottom span-right; inset: auto; }
+}
+#counts { margin-bottom: .6rem; }
+.downloads { display: flex; flex-wrap: wrap; gap: .4rem; justify-content: center; }
+.downloads:empty { display: none; }
+.page .downloads { justify-content: flex-start; margin-bottom: .75rem; }
 .legend { margin: 0; }
 .legend span { margin-right: .5rem; }
 .legend i { display: inline-block; margin: 0 .25rem 0 .6rem; }
