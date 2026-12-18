@@ -26,6 +26,37 @@ export async function permission() {
   }
 }
 
+// The browser extension (extension/): its content script sets a mark on the page and relays
+// these messages to the extension, which fetches the page from txcx for us.
+export const extensionVersion = () => document.documentElement.dataset.handictExtension ?? null;
+
+// The extension may be enabled for this page after it has loaded.
+export function onExtension(callback) {
+  window.addEventListener("message", ({ source, origin, data }) => {
+    if (source === window && origin === location.origin && data?.type === "handict:hello") {
+      callback(data.version);
+    }
+  });
+}
+
+// The character's page as text; onProgress gets the {progress, seconds, label} events.
+export function extensionPage(char, onProgress = () => {}) {
+  return new Promise((resolve, reject) => {
+    const id = crypto.randomUUID();
+    const listen = ({ source, origin, data }) => {
+      if (source !== window || origin !== location.origin) return;
+      if (data?.type !== "handict:reply" || data.id !== id) return;
+      if (data.progress !== undefined) onProgress(data);
+      if (!data.html && !data.error) return;
+      window.removeEventListener("message", listen);
+      if (data.html) resolve(data.html);
+      else reject(new Error(data.error));
+    };
+    window.addEventListener("message", listen);
+    window.postMessage({ type: "handict:request", id, char }, location.origin);
+  });
+}
+
 // `base` is "" for the page's own server.
 const request = (base, path, options = {}) => (base
   ? fetch(`${base}/api/${path}`, { ...options, targetAddressSpace: "loopback" })

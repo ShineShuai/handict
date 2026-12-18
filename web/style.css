@@ -55,6 +55,8 @@ button, select, summary, .button { cursor: pointer; }
   .menu { position-area: bottom span-right; inset: auto; }
 }
 #counts { margin-bottom: .6rem; }
+dialog h4 { margin: 1rem 0 .3rem; font-size: .95rem; }
+dialog ol { margin: .4rem 0; padding-left: 1.3rem; }
 .command code { margin-right: .4rem; overflow-wrap: anywhere; user-select: all; }
 #helper-address { width: 15rem; max-width: 100%; }
 @property --progress { syntax: "<number>"; inherits: false; initial-value: 0; }

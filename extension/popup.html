@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>汉字字典下载助手</title>
+<style>
+  body { width: 18rem; margin: .8rem; font: 14px system-ui, sans-serif; color: #1b2230; }
+  h1 { margin: 0 0 .5rem; font-size: 1rem; }
+  p, ul { margin: .4rem 0; } ul { padding: 0; list-style: none; }
+  li { display: flex; justify-content: space-between; gap: .5rem; align-items: center; }
+  button { font: inherit; padding: .25rem .6rem; }
+  #message, .muted { color: #626c80; }
+</style>
+<h1>汉字字典下载助手</h1>
+<p id="here"></p>
+<p><button id="toggle" hidden></button></p>
+<p id="message"></p>
+<p class="muted">已启用的网页：</p>
+<ul id="sites"></ul>
+<script type="module" src="popup.js"></script>

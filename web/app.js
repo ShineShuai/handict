@@ -3,7 +3,8 @@ import { parsePage, siteUrl } from "./parse.js";
 import { dropdown, el, toggles } from "./controls.js";
 import { FILTERS, sortValues, valuesOf } from "./filters.js";
 import {
-  DEFAULT_ADDRESS, fetchRecord, helperAddress, listSources, onThisComputer, permission,
+  DEFAULT_ADDRESS, extensionPage, extensionVersion, fetchRecord, helperAddress, listSources,
+  onExtension, onThisComputer, permission,
 } from "./helper.js";
 import {
   allowed, canUseFolders, fingerprint, readAll, rememberFolder, savedFolder, watchFolder,
@@ -49,7 +50,10 @@ let syncing = Promise.resolve(); // reloads run one after another
 let reloadTimer;
 let lastReload = 0;
 let watching = 0; // counts calls of follow(), to drop superseded ones
-let fetchable = []; // sources the download helper offers
+let fetchable = []; // sources that can be downloaded, by the extension or the helper
+let helperSources = []; // those the helper (serve.py) offers
+let extension = null; // version of the browser extension, when it may serve this page
+const providers = new Map(); // source -> "extension" or "helper": who downloads it
 let helper; // its base address: "" for this page's own server, undefined for none
 const downloading = new Map(); // source + char -> the course of its progress bar
 let remembered; // last session's folder, not yet re-allowed
@@ -316,25 +320,41 @@ const HELPER_KEY = "handict-helper";
 async function probe(base) {
   const sources = await listSources(base);
   helper = base;
-  fetchable = sources.filter((s) => s in SOURCES);
+  helperSources = sources.filter((s) => s in SOURCES);
+}
+
+// The extension is preferred for txcx: it works with the browser's own session.
+function updateFetchable() {
+  providers.clear();
+  helperSources.forEach((source) => providers.set(source, "helper"));
+  if (extension) providers.set("txcx", "extension");
+  fetchable = [...providers.keys()];
+}
+
+function foundExtension(version) {
+  extension = version;
+  updateFetchable();
+  showHelper();
+  showDownloads();
 }
 
 // This page's own server (serve.py); else, as on GitHub Pages, the one set in the settings.
 // `ask` is true after a click, the only time the browser may prompt for access.
 async function findHelper(ask = false) {
-  [helper, fetchable] = [undefined, []];
+  [helper, helperSources] = [undefined, []];
   await probe("").catch(() => {}); // GitHub Pages and plain web servers have no api/
   const saved = readSetting(HELPER_KEY);
   if (helper === undefined && saved
       && (ask || onThisComputer() || await permission() === "granted")) {
     await probe(saved).catch(() => {});
   }
+  updateFetchable();
   await showHelper();
 }
 
 async function helperState() {
   if (helper === "") return "本页由 serve.py 提供，可直接下载。";
-  if (helper) return `已连接：可下载到${fetchable.map((s) => SOURCES[s]).join("、")}。`;
+  if (helper) return `已连接：可下载到${helperSources.map((s) => SOURCES[s]).join("、")}。`;
   if (!readSetting(HELPER_KEY)) return "未启用。";
   const state = onThisComputer() ? "granted" : await permission();
   if (state === "denied") {
@@ -357,6 +377,9 @@ async function showHelper() {
   $("#helper-address").value = readSetting(HELPER_KEY) ?? "";
   $("#helper-command").textContent = helperCommand();
   $("#helper-copy").textContent = "复制";
+  $("#ext-status").textContent = extension
+    ? `已连接（扩展 v${extension}）：通晓页面由扩展下载。`
+    : "没检测到。装好扩展后，在本页点工具栏里的扩展图标，选“在此站点启用”。";
   $("#helper-status").textContent = await helperState();
 }
 
@@ -454,13 +477,21 @@ function downloads(char) {
   });
 }
 
+// The extension hands over the page's text, which this page reads like an imported page.
+async function recordOf(source, char, onProgress) {
+  if (providers.get(source) !== "extension") return fetchRecord(helper, source, char, onProgress);
+  const record = parsePage(await extensionPage(char, onProgress));
+  if (record?.char !== char) throw new Error("下载到的不是这个字的页面");
+  return record;
+}
+
 async function download(source, char) {
   const key = source + char;
   moveBar(key, source, 0, 0, "排队中");
   await showEntry();
   let stored = false;
   try {
-    const record = await fetchRecord(helper, source, char,
+    const record = await recordOf(source, char,
       (event) => moveBar(key, source, event.progress, event.seconds, event.label));
     moveBar(key, source, 1, 0.15, "保存中");
     if (current() === char) chosen = source;
@@ -855,6 +886,8 @@ document.addEventListener("visibilitychange", () => {
   if (helper === undefined && readSetting(HELPER_KEY)) recheckHelper();
 });
 setupHelper();
+extension = extensionVersion();
+onExtension(foundExtension);
 await findHelper();
 if (canUseFolders) remembered = await savedFolder().catch(() => undefined);
 if (remembered && await allowed(remembered, false)) await connect(remembered);

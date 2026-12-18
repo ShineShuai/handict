@@ -25,6 +25,13 @@ python3 -m unittest                      # 自测（含 testdata 黄金样本；
   - 下载按钮的背景就是进度条：等待间隔和开源数据包下载是真实进度，单页下载按估计时间走。
     若 `txcx.get_hanzi_page` 有关键字参数 `on_progress(已收字节, 总字节或 None)`，
     就按字节显示；没有这个参数也能照常使用。
+- 浏览器扩展（`extension/`，Chrome、Edge）：不用终端，适合 GitHub Pages 版；只下载通晓页面。
+  1. 打开 `chrome://extensions`，开“开发者模式”，点“加载已解压的扩展程序”，选 `extension` 文件夹。
+  2. 打开汉字字典网页，点工具栏里的扩展图标，点“在此站点启用”（只对这个网站生效，可随时停用）。
+  3. 词条页的下载按钮即走扩展；同时有 `serve.py` 时，通晓页面优先用扩展。
+  - 扩展带着浏览器自己的会话访问通晓；遇到“安全验证”，先在该浏览器里打开
+    zidian.txcx.com 通过验证。间隔与 `fetch.py` 一样随机 10–20 秒（`extension/pacing.js`）。
+  - 取页方式在 `extension/txcx.js`（照官网搜索框的做法）；官网改版时只改这个文件。
 
 ## 抓取
 ```bash
