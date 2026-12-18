@@ -177,5 +177,9 @@ export async function getPage(char, onBytes = () => {}, site = SITE) {
   }
 
   if (isCharacterPage(html)) return html;
+  if (html.includes("安全验证")) {
+    throw new PageError(
+      "官网要求安全验证：先在这个浏览器里打开 zidian.txcx.com，通过后再重试", "verify");
+  }
   throw new PageError("下载到的不是字页（官网可能改版了）", "layout");
 }
