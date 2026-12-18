@@ -51,7 +51,7 @@ let lastReload = 0;
 let watching = 0; // counts calls of follow(), to drop superseded ones
 let fetchable = []; // sources the download helper offers
 let helper; // its base address: "" for this page's own server, undefined for none
-const pending = new Set(); // downloads under way, as source + char
+const downloading = new Map(); // source + char -> the course of its progress bar
 let remembered; // last session's folder, not yet re-allowed
 let chosen; // source picked for the open entry
 
@@ -408,30 +408,71 @@ const lacks = (source, char) => {
   return !entry || Boolean(entry.source?.startsWith("sample"));
 };
 
+// The progress bar is the button's background. The server says where the bar should be and
+// in how many seconds; CSS does the moving. The course is kept, so a redrawn button carries on.
+function barAt({ from, to, seconds, since }) {
+  const elapsed = (Date.now() - since) / 1000;
+  return from + (to - from) * (seconds ? Math.min(1, elapsed / seconds) : 1);
+}
+
+function paintBar(button, course) {
+  const left = Math.max(0, course.seconds - (Date.now() - course.since) / 1000);
+  button.style.transition = "none";
+  button.style.setProperty("--progress", barAt(course));
+  button.getBoundingClientRect(); // lets the start apply before the move begins
+  button.style.transition = `--progress ${left}s linear`;
+  button.style.setProperty("--progress", course.to);
+  button.textContent = `${course.label}（${SHORT[course.source]}）`;
+}
+
+function moveBar(key, source, to, seconds, label) {
+  const before = downloading.get(key);
+  const course = {
+    source, to, seconds, label, since: Date.now(), from: before ? barAt(before) : 0,
+  };
+  downloading.set(key, course);
+  document.querySelectorAll("[data-download]").forEach((button) => {
+    if (button.dataset.download === key) paintBar(button, course);
+  });
+}
+
 function downloads(char) {
   return fetchable.filter((s) => folder && lacks(s, char)).map((source) => {
-    const busy = pending.has(source + char);
+    const key = source + char;
+    const course = downloading.get(key);
     const title = source === "open" ? "首次使用要先下载开源数据包，可能需几分钟" : "";
-    return el("button", { disabled: busy, title, onclick: () => download(source, char) },
-      busy ? `下载中（${SHORT[source]}）…` : `⤓ 下载到${SOURCES[source]}`);
+    const button = el("button", {
+      disabled: Boolean(course), title, className: course ? "busy" : "",
+      onclick: () => download(source, char),
+    }, `⤓ 下载到${SOURCES[source]}`);
+    button.dataset.download = key;
+    if (course) {
+      button.style.setProperty("--progress", barAt(course));
+      requestAnimationFrame(() => paintBar(button, course)); // once it is on the page
+    }
+    return button;
   });
 }
 
 async function download(source, char) {
-  pending.add(source + char);
+  const key = source + char;
+  moveBar(key, source, 0, 0, "排队中");
   await showEntry();
+  let stored = false;
   try {
-    const record = await fetchRecord(helper, source, char);
-    pending.delete(source + char);
+    const record = await fetchRecord(helper, source, char,
+      (event) => moveBar(key, source, event.progress, event.seconds, event.label));
+    moveBar(key, source, 1, 0.15, "保存中");
     if (current() === char) chosen = source;
     await store([record], false); // false: stay put if the user has moved on
+    stored = true;
   } catch (error) {
     const reason = error instanceof TypeError
       ? "连不上下载助手，请确认 serve.py 还在运行" : error.message;
     status.textContent = `没能下载“${char}”：${reason}`;
-    pending.delete(source + char);
-    if (current() === char) await showEntry();
   }
+  downloading.delete(key);
+  if (!stored && current() === char) await showEntry(); // a failed download gets its button back
 }
 
 function missingNodes(char) {

@@ -58,5 +58,30 @@ console.log(JSON.stringify(JSON.parse(readFileSync(0, "utf8")).map(h.helperAddre
         self.assertEqual(json.loads(output), list(cases.values()))
 
 
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class StreamTest(unittest.TestCase):
+    def test_reads_lines_split_anywhere(self):
+        script = """
+import { readFileSync } from "node:fs";
+const source = readFileSync("web/helper.js", "utf8");
+const h = await import("data:text/javascript," + encodeURIComponent(source));
+const bytes = new TextEncoder().encode(readFileSync(0, "utf8"));
+const parts = [bytes.slice(0, 20), bytes.slice(20, 21), bytes.slice(21)]; // inside a character
+globalThis.fetch = async () => new Response(new ReadableStream({
+  start(controller) { parts.forEach((p) => controller.enqueue(p)); controller.close(); },
+}));
+const events = [];
+const record = await h.fetchRecord("", "txcx", "朗", (e) => events.push(e.label));
+console.log(JSON.stringify({ record, events }));
+"""
+        body = ('{"progress":0.5,"seconds":2,"label":"等待间隔"}\n'
+                '{"progress":0.9,"seconds":1,"label":"下载中"}\n{"record":{"char":"朗"}}')
+        output = subprocess.run(
+            ["node", "--input-type=module", "-e", script], cwd=ROOT, check=True, input=body,
+            capture_output=True, encoding="utf-8").stdout
+        self.assertEqual(json.loads(output),
+                         {"record": {"char": "朗"}, "events": ["等待间隔", "下载中"]})
+
+
 if __name__ == "__main__":
     unittest.main()

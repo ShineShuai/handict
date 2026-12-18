@@ -37,13 +37,35 @@ export async function listSources(base) {
   return (await reply.json()).sources;
 }
 
-export async function fetchRecord(base, source, char) {
+// The reply is one JSON object per line: {progress, seconds, label}..., then {record} or {error}.
+// onProgress gets each progress object while the download runs.
+export async function fetchRecord(base, source, char, onProgress = () => {}) {
   const reply = await request(base, "fetch", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ source, char }),
   });
-  const { record, error } = await reply.json().catch(() => ({}));
+  let record;
+  let error;
+  const handle = (line) => {
+    let event;
+    try { event = JSON.parse(line); } catch { return; } // not ours, e.g. an HTML error page
+    if (event.progress !== undefined) onProgress(event);
+    record ??= event.record;
+    error ??= event.error;
+  };
+  const reader = reply.body.getReader();
+  const decoder = new TextDecoder();
+  let rest = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    rest += decoder.decode(value, { stream: !done });
+    const lines = rest.split("\n");
+    rest = lines.pop();
+    lines.filter(Boolean).forEach(handle);
+    if (done) break;
+  }
+  if (rest.trim()) handle(rest);
   if (!record) throw new Error(error ?? `服务器返回 ${reply.status}`);
   return record;
 }

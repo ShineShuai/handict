@@ -22,6 +22,9 @@ python3 -m unittest                      # 自测（含 testdata 黄金样本；
   - GitHub Pages 版：`python3 serve.py --allow-origin https://<名字>.github.io`，
     再到“设置 → 下载助手”点“连接”，浏览器询问访问本机应用时点允许（Chrome、Edge）。
   - `serve.py` 只监听本机。同一 `<名字>.github.io` 下的所有项目同属一个来源，都能使用它。
+  - 下载按钮的背景就是进度条：等待间隔和开源数据包下载是真实进度，单页下载按估计时间走。
+    若 `txcx.get_hanzi_page` 有关键字参数 `on_progress(已收字节, 总字节或 None)`，
+    就按字节显示；没有这个参数也能照常使用。
 
 ## 抓取
 ```bash

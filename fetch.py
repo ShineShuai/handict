@@ -9,6 +9,7 @@ fetch.py --refresh 朗           download again; with -n N, N of the stored ones
 """
 import argparse
 import gzip
+import inspect
 import json
 import os
 import random
@@ -23,12 +24,29 @@ from parse import CACHE, PAGES, parse, stamp
 
 MIN_DELAY = 5.0
 MAX_UNUSABLE = 3  # downloads in a row that lack core fields: the layout changed
+PROCESS_SECONDS = 10  # about what reading the open data files takes for one character
 
 
-def request_page(char, agent):
-    """The character's page as bytes, or None if the site has none (404)."""
+def accepts(function, name):
     try:
-        return get_hanzi_page(char, agent=agent).encode()
+        return name in inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def request_page(char, agent, progress=None):
+    """The character's page as bytes, or None if the site has none (404).
+
+    If txcx.get_hanzi_page has a keyword on_progress(received_bytes, total_bytes_or_None),
+    it is passed one, and `progress(fraction, seconds, label)` is told how far the page is."""
+    options = {}
+    if progress and accepts(get_hanzi_page, "on_progress"):
+        def report(received, total=None):
+            if total:
+                progress(min(1.0, received / total), 0.3, "下载中")
+        options["on_progress"] = report
+    try:
+        return get_hanzi_page(char, agent=agent, **options).encode()
     except OSError as err:  # base of both requests and urllib errors
         response = getattr(err, "response", None)
         if getattr(response, "status_code", getattr(err, "code", None)) != 404:
@@ -58,7 +76,7 @@ def keep_page(path, data, record, earlier):
     return path
 
 
-def fetch_txcx(chars, args):
+def fetch_txcx(chars, args, progress=None):
     """Yield records from cached pages; download the missing ones, or all with --refresh."""
     pause = unusable = 0
     for char in chars:
@@ -67,7 +85,7 @@ def fetch_txcx(chars, args):
         if fresh:
             time.sleep(pause)
             pause = random_delay(args.delay, args.max_delay)
-            html = request_page(char, args.agent)
+            html = request_page(char, args.agent, progress)
         else:
             html = gzip.decompress(cache.read_bytes()) or None  # empty file: a cached 404
         record = None
@@ -89,7 +107,12 @@ def fetch_txcx(chars, args):
             print(f"{char}: not on the site", file=sys.stderr)
 
 
-def fetch_open(chars, _args):
+def fetch_open(chars, _args, progress=None):
+    if progress:  # downloading missing data files takes most of the bar, reading them the rest
+        span = 0.8 if opendata.missing() else 0.0
+        opendata.download_all(lambda fraction: progress(span * fraction, 0.3, "下载数据包"))
+        progress(span, 0, "整理数据")
+        progress(1.0, PROCESS_SECONDS, "整理数据")
     for record in opendata.fetch(dict.fromkeys(chars)):
         path = CACHE / "records" / f"{record['codepoint']}.json"
         write(path, json.dumps(record, ensure_ascii=False, indent=1).encode())

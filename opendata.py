@@ -4,6 +4,7 @@ import io
 import json
 import lzma
 import re
+import time
 import unicodedata
 import urllib.request
 import zipfile
@@ -24,17 +25,40 @@ STRUCTURES = dict(zip("⿰⿱⿲⿳⿴⿵⿶⿷⿸⿹⿺⿻", NAMES.split()))
 STROKES = str.maketrans("hspnz", "12345")
 
 
-def download(name, again=False):
+def download(name, again=False, hook=None):
     path = CACHE / "open" / name
     if again or not path.exists():
         print(f"downloading {name}", flush=True)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(name + ".tmp")
-        urllib.request.urlretrieve(SOURCES[name], tmp)
+        urllib.request.urlretrieve(SOURCES[name], tmp, hook)
         if path.exists():
             path.replace(path.with_name(name + ".bak"))
         tmp.replace(path)
     return path
+
+
+def missing():
+    """The data files that are not downloaded yet."""
+    return [name for name in SOURCES if not (CACHE / "open" / name).exists()]
+
+
+def download_all(progress):
+    """Download the missing files; progress(fraction of all of them), at most 4 times a second."""
+    names = missing()
+    for number, name in enumerate(names):
+        last = 0.0
+
+        def hook(blocks, size, total, number=number):
+            nonlocal last
+            done = min(1.0, blocks * size / total) if total > 0 else 0.0
+            if done < 1.0 and time.monotonic() - last < 0.25:
+                return
+            last = time.monotonic()
+            progress((number + done) / len(names))
+
+        download(name, hook=hook)
+        progress((number + 1) / len(names))
 
 
 def unihan_rows():

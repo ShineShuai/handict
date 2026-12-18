@@ -5,6 +5,7 @@ serve.py [--port 8000] [fetch.py options such as --delay 10], then open http://l
 serve.py --allow-origin https://NAME.github.io    also downloads for a hosted copy of the app
 """
 import argparse
+import contextlib
 import json
 import threading
 import time
@@ -16,25 +17,44 @@ import fetch
 from parse import ROOT
 
 
+END = 0.95  # the bar reaches the end only when the record has arrived
+
+
 class Downloader:
     """One character at a time, keeping fetch.py's pause between site requests."""
 
     def __init__(self, args):
         self.args, self.lock, self.next_request = args, threading.Lock(), 0.0
+        self.request_seconds = 2.0  # what downloading one page takes; learned as we go
 
-    def __call__(self, source, char):
-        """The character's record, or None if the source has none."""
+    def __call__(self, source, char, progress=lambda *_: None):
+        """The character's record, or None if the source has none.
+
+        progress(to, seconds, label): the bar should be at `to` (0 to 1) after `seconds`."""
+        progress(0, 0.2, "排队中")
         with self.lock:
             online = source == "txcx" and not fetch.cached_page(char)
-            if online:
-                time.sleep(max(0.0, self.next_request - time.monotonic()))
+            wait = max(0.0, self.next_request - time.monotonic()) if online else 0.0
+            start = wait / (wait + self.request_seconds)
+            if wait:  # known exactly
+                progress(start, wait, "等待间隔")
+                time.sleep(wait)
+            if online:  # a guess, until the download reports figures of its own
+                progress(END, self.request_seconds, "下载中")
+
+            def phase(fraction, seconds, label):
+                progress(start + (END - start) * fraction, seconds, label)
+
+            began = time.monotonic()
             try:
-                records = list(fetch.FETCHERS[source]([char], self.args))
-                return records[0] if records else None
+                records = list(fetch.FETCHERS[source]([char], self.args, phase))
             finally:
                 if online:
                     pause = fetch.random_delay(self.args.delay, self.args.max_delay)
                     self.next_request = time.monotonic() + pause
+            if online:
+                self.request_seconds = (self.request_seconds + time.monotonic() - began) / 2
+            return records[0] if records else None
 
 
 def origin_of(url):
@@ -103,16 +123,29 @@ class Handler(SimpleHTTPRequestHandler):
         except (ValueError, KeyError, TypeError):
             self.reply(400, error="请求无效")
             return
+        self.send_response(200)  # then one JSON object per line: progress..., record or error
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.allow_origin()
+        self.end_headers()
+
+        def send(**event):
+            self.wfile.write(json.dumps(event, ensure_ascii=False).encode() + b"\n")
+            self.wfile.flush()
+
+        def progress(to, seconds, label):
+            send(progress=round(to, 3), seconds=round(seconds, 2), label=label)
+
         try:
-            record = self.download(source, char)
+            record = self.download(source, char, progress)
+            if record:
+                send(record=record)
+            else:
+                send(error="这个来源没有这个字")
         except (Exception, SystemExit) as error:  # SystemExit: fetch.py's "stopping" errors
             self.log_error("%s %s: %s", source, char, error)
-            self.reply(502, error=str(error))
-            return
-        if record:
-            self.reply(200, record=record)
-        else:
-            self.reply(404, error="这个来源没有这个字")
+            with contextlib.suppress(OSError):  # the page may be gone
+                send(error=str(error))
 
 
 def make_server(port, fetch_options, origins=()):
