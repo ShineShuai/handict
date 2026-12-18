@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "让汉字字典网页借用浏览器本身的访问，直接从通晓下载单字，不用运行 serve.py。",
   "minimum_chrome_version": "102",
-  "permissions": ["activeTab", "scripting", "storage", "declarativeNetRequest"],
+  "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": ["https://zidian.txcx.com/*"],
   "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
   "background": { "service_worker": "background.js", "type": "module" },
