@@ -3,6 +3,9 @@ import { parsePage, siteUrl } from "./parse.js";
 import { dropdown, el, toggles } from "./controls.js";
 import { FILTERS, sortValues, valuesOf } from "./filters.js";
 import {
+  DEFAULT_ADDRESS, fetchRecord, helperAddress, listSources, onThisComputer, permission,
+} from "./helper.js";
+import {
   allowed, canUseFolders, fingerprint, readAll, rememberFolder, savedFolder, watchFolder,
   writeAll,
 } from "./store.js";
@@ -46,7 +49,8 @@ let syncing = Promise.resolve(); // reloads run one after another
 let reloadTimer;
 let lastReload = 0;
 let watching = 0; // counts calls of follow(), to drop superseded ones
-let fetchable = []; // sources this page's server (serve.py) can download from
+let fetchable = []; // sources the download helper offers
+let helper; // its base address: "" for this page's own server, undefined for none
 const pending = new Set(); // downloads under way, as source + char
 let remembered; // last session's folder, not yet re-allowed
 let chosen; // source picked for the open entry
@@ -294,12 +298,109 @@ const page = (...nodes) => el("div", { className: "page" }, ...nodes);
 
 /* ---------- download through serve.py ---------- */
 
-// A plain web server, such as GitHub Pages, has no api/ and so offers no downloads.
-async function findDownloads() {
+// localStorage may be unavailable, as in some private windows.
+function readSetting(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function saveSetting(key, value) { // null removes
   try {
-    const reply = await fetch("api/sources");
-    if (reply.ok) fetchable = (await reply.json()).sources.filter((s) => s in SOURCES);
-  } catch { /* no server */ }
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch { /* private mode */ }
+}
+
+// every project on a github.io account shares one storage, hence the prefix
+const HELPER_KEY = "handict-helper";
+
+async function probe(base) {
+  const sources = await listSources(base);
+  helper = base;
+  fetchable = sources.filter((s) => s in SOURCES);
+}
+
+// This page's own server (serve.py); else, as on GitHub Pages, the one set in the settings.
+// `ask` is true after a click, the only time the browser may prompt for access.
+async function findHelper(ask = false) {
+  [helper, fetchable] = [undefined, []];
+  await probe("").catch(() => {}); // GitHub Pages and plain web servers have no api/
+  const saved = readSetting(HELPER_KEY);
+  if (helper === undefined && saved
+      && (ask || onThisComputer() || await permission() === "granted")) {
+    await probe(saved).catch(() => {});
+  }
+  await showHelper();
+}
+
+async function helperState() {
+  if (helper === "") return "本页由 serve.py 提供，可直接下载。";
+  if (helper) return `已连接：可下载到${fetchable.map((s) => SOURCES[s]).join("、")}。`;
+  if (!readSetting(HELPER_KEY)) return "未启用。";
+  const state = onThisComputer() ? "granted" : await permission();
+  if (state === "denied") {
+    return "浏览器阻止了本页访问本机应用：点地址栏左侧图标，在网站设置里改为允许。";
+  }
+  if (state === "prompt") return "点“连接”，并在浏览器的提示里选择允许。";
+  return "连不上：请确认已按下面的命令运行 serve.py。";
+}
+
+// The command that lets serve.py answer this page at the address typed in.
+function helperCommand() {
+  const typed = $("#helper-address").value.trim() || DEFAULT_ADDRESS;
+  const port = new URL(helperAddress(typed) ?? DEFAULT_ADDRESS).port || "80";
+  const flag = port === "8000" ? "" : ` --port ${port}`;
+  return `python3 serve.py --allow-origin ${location.origin}${flag}`;
+}
+
+async function showHelper() {
+  $("#helper-config").hidden = helper === "";
+  $("#helper-address").value = readSetting(HELPER_KEY) ?? "";
+  $("#helper-command").textContent = helperCommand();
+  $("#helper-copy").textContent = "复制";
+  $("#helper-status").textContent = await helperState();
+}
+
+// Download buttons and the list of missing characters depend on the helper.
+async function showDownloads() {
+  await search();
+  await showEntry();
+}
+
+// Look again, as serve.py may have been started or stopped meanwhile.
+async function recheckHelper() {
+  const before = helper;
+  await findHelper();
+  if (helper !== before) await showDownloads();
+}
+
+function setupHelper() {
+  const address = $("#helper-address");
+  address.oninput = () => { $("#helper-command").textContent = helperCommand(); };
+  address.onkeydown = (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault(); // the dialog's form would close
+    $("#helper-connect").click();
+  };
+  $("#helper-copy").onclick = async () => {
+    await navigator.clipboard.writeText(helperCommand());
+    $("#helper-copy").textContent = "已复制";
+  };
+  $("#helper-connect").onclick = async () => {
+    const base = helperAddress(address.value.trim() || DEFAULT_ADDRESS);
+    if (!base) {
+      $("#helper-status").textContent = "请填本机地址，如 http://localhost:8000，或只填端口号。";
+      return;
+    }
+    saveSetting(HELPER_KEY, base);
+    $("#helper-status").textContent = "连接中…浏览器询问是否允许访问本机应用时，请点允许。";
+    await findHelper(true);
+    await showDownloads();
+  };
+  $("#helper-forget").onclick = async () => {
+    saveSetting(HELPER_KEY, null);
+    await findHelper();
+    await showDownloads();
+  };
 }
 
 const lacks = (source, char) => {
@@ -320,18 +421,13 @@ async function download(source, char) {
   pending.add(source + char);
   await showEntry();
   try {
-    const reply = await fetch("api/fetch", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source, char }),
-    });
-    const { record, error } = await reply.json().catch(() => ({}));
-    if (!record) throw new Error(error ?? `服务器返回 ${reply.status}`);
+    const record = await fetchRecord(helper, source, char);
     pending.delete(source + char);
     if (current() === char) chosen = source;
     await store([record], false); // false: stay put if the user has moved on
   } catch (error) {
-    const reason = error instanceof TypeError ? "连不上本地服务 serve.py" : error.message;
+    const reason = error instanceof TypeError
+      ? "连不上下载助手，请确认 serve.py 还在运行" : error.message;
     status.textContent = `没能下载“${char}”：${reason}`;
     pending.delete(source + char);
     if (current() === char) await showEntry();
@@ -340,7 +436,7 @@ async function download(source, char) {
 
 function missingNodes(char) {
   const offline = el("p", { className: "muted" },
-    "在电脑上运行 python3 serve.py 并打开它显示的网址，即可在此一键下载。");
+    "想在这里一键下载缺少的字？见“⚙ 设置 → 下载助手”。");
   return [el("p", {}, `“${char}”还没有收录。`),
     el("div", { className: "downloads" }, ...downloads(char)), lookup(char),
     ...(fetchable.length ? [] : [offline])];
@@ -689,7 +785,9 @@ async function refresh() {
 
 $("#open-settings").onclick = () => {
   showCounts();
+  showHelper();
   $("#settings").showModal();
+  recheckHelper();
 };
 const reload = $("#reload");
 try { reload.value = localStorage.getItem("reload") ?? "0"; } catch { /* private mode */ }
@@ -710,10 +808,13 @@ renderScope();
 createFilters();
 query.oninput = () => { setList(true); search(); }; // results must be visible
 window.onhashchange = showEntry;
-document.addEventListener("visibilitychange", () => { // in case a change event was missed
-  if (folder && !document.hidden) scheduleSync();
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (folder) scheduleSync(); // in case a change event was missed
+  if (helper === undefined && readSetting(HELPER_KEY)) recheckHelper();
 });
-await findDownloads();
+setupHelper();
+await findHelper();
 if (canUseFolders) remembered = await savedFolder().catch(() => undefined);
 if (remembered && await allowed(remembered, false)) await connect(remembered);
 else await refresh();

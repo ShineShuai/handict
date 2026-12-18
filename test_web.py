@@ -40,5 +40,23 @@ class FiltersTest(unittest.TestCase):
         self.assertEqual(result["sorted"], [["一级", "二级", "三级"], ["9", "10"]])
 
 
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class HelperTest(unittest.TestCase):
+    def test_address(self):
+        script = """
+import { readFileSync } from "node:fs";
+const source = readFileSync("web/helper.js", "utf8");
+const h = await import("data:text/javascript," + encodeURIComponent(source));
+console.log(JSON.stringify(JSON.parse(readFileSync(0, "utf8")).map(h.helperAddress)));
+"""
+        cases = {"8001": "http://localhost:8001", "localhost:8000": "http://localhost:8000",
+                 "http://127.0.0.1:9000/x": "http://127.0.0.1:9000", "https://localhost:1": None,
+                 "http://evil.example": None, "localhost.evil.example": None, "a b": None}
+        output = subprocess.run(
+            ["node", "--input-type=module", "-e", script], cwd=ROOT, check=True,
+            input=json.dumps(list(cases)), capture_output=True, encoding="utf-8").stdout
+        self.assertEqual(json.loads(output), list(cases.values()))
+
+
 if __name__ == "__main__":
     unittest.main()

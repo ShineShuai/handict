@@ -26,7 +26,8 @@ class ServeTest(unittest.TestCase):
             patcher = mock.patch(target, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        server = serve.make_server(0, ["--delay", "7", "--max-delay", "8"])
+        server = serve.make_server(0, ["--delay", "7", "--max-delay", "8"],
+                                   [serve.origin_of("https://Name.GitHub.io/handict/")])
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
@@ -42,6 +43,27 @@ class ServeTest(unittest.TestCase):
         except urllib.error.HTTPError as error:
             body = error.read()
             return error.code, json.loads(body) if body.startswith(b"{") else None
+
+    def call(self, method, path, **headers):
+        request = urllib.request.Request(self.url + path, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(request) as reply:
+                return reply.status, reply.headers.get("Access-Control-Allow-Origin")
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers.get("Access-Control-Allow-Origin")
+
+    def test_allowed_hosted_page_may_download(self):
+        hosted = "https://name.github.io"
+        self.assertEqual(self.call("GET", "sources", Origin=hosted), (200, hosted))
+        self.assertEqual(self.call("OPTIONS", "fetch", Origin=hosted), (204, hosted))
+        self.assertEqual(self.post({"source": "txcx", "char": "朗"}, Origin=hosted)[0], 200)
+
+    def test_other_origins_cannot_read_or_post(self):
+        other = "https://evil.example"
+        self.assertEqual(self.call("GET", "sources", Origin=other), (200, None))
+        self.assertEqual(self.call("OPTIONS", "fetch", Origin=other), (403, None))
+        with self.assertRaises(serve.argparse.ArgumentTypeError):
+            serve.origin_of("name.github.io")
 
     def test_lists_sources_and_downloads_with_a_pause_between_requests(self):
         with urllib.request.urlopen(self.url + "sources") as reply:

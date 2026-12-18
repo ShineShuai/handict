@@ -55,6 +55,8 @@ button, select, summary, .button { cursor: pointer; }
   .menu { position-area: bottom span-right; inset: auto; }
 }
 #counts { margin-bottom: .6rem; }
+.command code { margin-right: .4rem; overflow-wrap: anywhere; user-select: all; }
+#helper-address { width: 15rem; max-width: 100%; }
 .downloads { display: flex; flex-wrap: wrap; gap: .4rem; justify-content: center; }
 .downloads:empty { display: none; }
 .page .downloads { justify-content: flex-start; margin-bottom: .75rem; }

@@ -44,6 +44,18 @@
       <p class="muted">只在数据有变化时刷新。字很多时每次约占用 CPU 0.2 秒；嫌频繁可拉长间隔或关闭。</p>
     </section>
     <section>
+      <h3>下载助手</h3>
+      <p id="helper-status" class="muted" role="status"></p>
+      <div id="helper-config">
+        <p class="muted">用它在词条页一键下载缺少的字。先在本机的项目目录运行：</p>
+        <p class="command"><code id="helper-command"></code>
+          <button type="button" id="helper-copy">复制</button></p>
+        <input id="helper-address" aria-label="下载助手地址" placeholder="http://localhost:8000">
+        <button type="button" id="helper-connect">连接</button>
+        <button type="button" id="helper-forget">停用</button>
+      </div>
+    </section>
+    <section>
       <h3>导入</h3>
       <label class="button">导入网页
         <input id="file" type="file" accept=".html,.htm,.txt,.json" multiple hidden></label>

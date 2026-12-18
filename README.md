@@ -17,8 +17,11 @@ python3 -m unittest                      # 自测（含 testdata 黄金样本；
 - 筛选项随所选来源变化：该来源没有数据的项目会隐藏（如开源数据没有五行、吉凶、常用度）；
   “全部”下只有部分来源支持的项目会注明。总笔画可多选。
 - 常用度是通晓页面的标签；字级按规范编号分一、二、三级，两个来源通用。
-- 下载单字：用 `serve.py` 打开时，词条页对缺少该字的来源显示下载按钮（沿用抓取间隔）。
-  `serve.py` 只监听本机。GitHub Pages 上没有下载按钮。
+- 下载单字：词条页对缺少该字的来源显示下载按钮（沿用抓取间隔），由本机的 `serve.py` 抓取。
+  - 本地版：`python3 serve.py`，打开 http://localhost:8000 即可。
+  - GitHub Pages 版：`python3 serve.py --allow-origin https://<名字>.github.io`，
+    再到“设置 → 下载助手”点“连接”，浏览器询问访问本机应用时点允许（Chrome、Edge）。
+  - `serve.py` 只监听本机。同一 `<名字>.github.io` 下的所有项目同属一个来源，都能使用它。
 
 ## 抓取
 ```bash
